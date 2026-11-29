@@ -1,6 +1,8 @@
 // paymentPlan.js — payment planning for customers whose outstanding is beyond N days (default 120).
 // The mill asks us for: what has been cleared, what we expect from the customer (amount + date) and remarks.
-// Entries live in settings.payPlan[partyKey] = { name, cleared, clearedOn, expected, expectedOn, remarks, updatedAt }.
+// Entries live in settings.payPlan[partyKey] = { name, recv:[entry], exp:[entry], remarks, updatedAt }.
+// entry = { id, on (date), ref (cheque no / txn), keys:[invoice keys], billAmt (bill-to-bill ₹), acctAmt (on-account ₹) }.
+// Several cheques / expectations can be added, each with its own date; bill-wise + on-account amounts are summed.
 
 import * as XLSX from "xlsx";
 import { groupParties, fmtDate } from "./outstanding";
@@ -10,24 +12,57 @@ const rs = (n) => formatCurrency(n);
 const toDate = (iso) => (iso ? new Date(`${iso}T12:00:00Z`) : "");
 const num = (v) => Number(String(v ?? "").replace(/,/g, "")) || 0;
 
-// Invoice-wise marks: p.marks = { "billNo|date": { st: "R" (received) | "E" (expected), amt, no } }.
-// Amounts are taken from the invoices themselves — nothing is typed. "amt" is frozen when marked so a
-// Received invoice still counts after it disappears from the next outstanding upload.
 export const markKey = (b) => `${b.billNo}|${b.date}`;
 export const ST_LABEL = { R: "Received", E: "Expected" };
 
+// Older saves (invoice taps / typed amounts) are lifted into entries so everything works off one model.
+function entriesOf(p) {
+  if (p.recv || p.exp) return { recv: p.recv || [], exp: p.exp || [] };
+  const marks = p.marks || {};
+  const ks = (st) => Object.keys(marks).filter((k) => marks[k].st === st);
+  const sum = (arr) => arr.reduce((s, k) => s + num(marks[k].amt), 0);
+  const recv = [];
+  const exp = [];
+  const rk = ks("R");
+  const ek = ks("E");
+  if (rk.length) recv.push({ id: "m-r", on: p.clearedOn || "", ref: "", keys: rk, billAmt: sum(rk), acctAmt: 0 });
+  else if (num(p.cleared)) recv.push({ id: "l-r", on: p.clearedOn || "", ref: "", keys: [], billAmt: 0, acctAmt: num(p.cleared) });
+  if (ek.length) exp.push({ id: "m-e", on: p.expectedOn || "", ref: "", keys: ek, billAmt: sum(ek), acctAmt: 0 });
+  else if (num(p.expected)) exp.push({ id: "l-e", on: p.expectedOn || "", ref: "", keys: [], billAmt: 0, acctAmt: num(p.expected) });
+  return { recv, exp };
+}
+const tot = (list, k) => list.reduce((s, e) => s + num(e[k]), 0);
+export const entryTotal = (e) => num(e.billAmt) + num(e.acctAmt);
+
+const short = (billNo) => String(billNo || "").replace(/^[A-Za-z]+\/(?:[A-Za-z]+\/)?/, "").replace(/-\d{2}$/, "");
+// one line per entry: "24-Nov-2026 Chq 123456 · inv 1413,1414 · bill ₹50,000 + on a/c ₹10,000"
+export function entryText(e, bills = []) {
+  const byKey = new Map(bills.map((b) => [markKey(b), b.billNo]));
+  const inv = (e.keys || []).map((k) => short(byKey.get(k) || k.split("|")[0])).join(",");
+  const parts = [e.on ? fmtDate(e.on) : "", e.ref ? `Chq ${e.ref}` : "", inv ? `inv ${inv}` : "", num(e.billAmt) ? `bill ${rs(e.billAmt)}` : "", num(e.acctAmt) ? `on a/c ${rs(e.acctAmt)}` : ""];
+  return parts.filter(Boolean).join(" · ");
+}
+
 function makeRow(key, name, old, net, p) {
   const amt = old.reduce((s, b) => s + b.outstanding, 0);
-  const marks = p.marks || {};
-  const useMarks = Object.keys(marks).length > 0;
-  const bills = old.map((b) => ({ ...b, st: marks[markKey(b)]?.st || "" }));
-  const cleared = useMarks ? Object.values(marks).reduce((s, m) => s + (m.st === "R" ? num(m.amt) : 0), 0) : num(p.cleared);
-  const expected = useMarks ? bills.reduce((s, b) => s + (b.st === "E" ? b.outstanding : 0), 0) : num(p.expected);
-  const balance = useMarks ? bills.reduce((s, b) => s + (b.st === "R" ? 0 : b.outstanding), 0) : Math.max(0, amt - cleared);
+  const { recv, exp } = entriesOf(p);
+  const rKeys = new Set(recv.flatMap((e) => e.keys || []));
+  const eKeys = new Set(exp.flatMap((e) => e.keys || []));
+  const bills = old.map((b) => ({ ...b, st: rKeys.has(markKey(b)) ? "R" : eKeys.has(markKey(b)) ? "E" : "" }));
+  const live = new Set(old.map(markKey));
+  const recvBill = tot(recv, "billAmt");
+  const recvAcct = tot(recv, "acctAmt");
+  const expBill = tot(exp, "billAmt");
+  const expAcct = tot(exp, "acctAmt");
+  const cleared = recvBill + recvAcct;
+  // balance: bill-wise cheques whose invoices have already dropped out of the report no longer reduce it
+  const counted = recv.reduce((s, e) => s + (e.keys?.length && !e.keys.some((k) => live.has(k)) ? 0 : entryTotal(e)), 0);
+  const last = (list) => list.map((e) => e.on).filter(Boolean).sort().pop() || "";
   return {
-    key, name, bills, n: old.length, oldest: old[0]?.days || 0, amt, net, marks, useMarks,
-    cleared, clearedOn: p.clearedOn || "", balance,
-    expected, expectedOn: p.expectedOn || "", remarks: p.remarks || "", updatedAt: p.updatedAt || "",
+    key, name, bills, n: old.length, oldest: old[0]?.days || 0, amt, net, recv, exp,
+    recvBill, recvAcct, cleared, clearedOn: last(recv),
+    expBill, expAcct, expected: expBill + expAcct, expectedOn: last(exp),
+    balance: Math.max(0, amt - counted), remarks: p.remarks || "", updatedAt: p.updatedAt || "",
   };
 }
 
@@ -35,53 +70,54 @@ function makeRow(key, name, old, net, p) {
 export function buildPlanRows({ bills, days, plan = {} }) {
   const seen = new Set();
   const rows = [];
+  const hasData = (p) => p.remarks || p.cleared || p.expected || p.recv?.length || p.exp?.length || Object.keys(p.marks || {}).length;
   groupParties(bills).forEach((g) => {
     const old = g.bills.filter((b) => b.outstanding > 0 && b.days > days).sort((a, b) => b.days - a.days);
     const p = plan[g.key] || {};
-    const has = p.cleared || p.expected || p.remarks || p.clearedOn || p.expectedOn || Object.keys(p.marks || {}).length;
-    if (!old.length && !has) return;
+    if (!old.length && !hasData(p)) return;
     seen.add(g.key);
     rows.push(makeRow(g.key, g.name, old, g.total, p));
   });
   // customers with saved plan details who are no longer beyond the limit (paid / cleared since the last upload)
   Object.entries(plan).forEach(([key, p]) => {
-    if (!seen.has(key) && p.name && (p.cleared || p.expected || p.remarks || Object.keys(p.marks || {}).length)) rows.push(makeRow(key, p.name, [], 0, p));
+    if (!seen.has(key) && p.name && hasData(p)) rows.push(makeRow(key, p.name, [], 0, p));
   });
   return rows.sort((a, b) => b.amt - a.amt || a.name.localeCompare(b.name));
 }
 
-export const planTotals = (rows) => ({
-  n: rows.length,
-  bills: rows.reduce((s, r) => s + r.n, 0),
-  amt: rows.reduce((s, r) => s + r.amt, 0),
-  cleared: rows.reduce((s, r) => s + r.cleared, 0),
-  balance: rows.reduce((s, r) => s + r.balance, 0),
-  expected: rows.reduce((s, r) => s + r.expected, 0),
-});
+export const planTotals = (rows) => {
+  const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
+  return { n: rows.length, bills: sum("n"), amt: sum("amt"), cleared: sum("cleared"), recvBill: sum("recvBill"), recvAcct: sum("recvAcct"), balance: sum("balance"), expected: sum("expected"), expBill: sum("expBill"), expAcct: sum("expAcct") };
+};
+
+const details = (r) => {
+  const a = r.recv.map((e) => `Rcvd: ${entryText(e, r.bills)}`);
+  const b = r.exp.map((e) => `Exp: ${entryText(e, r.bills)}`);
+  return [...a, ...b, r.remarks].filter(Boolean).join("\n");
+};
 
 // ---------- Excel: "Payment Plan" (filter + total) and "Bill Details" ----------
 export function downloadPlanExcel({ rows, days }, filename) {
-  const head = ["S.No", "Customer", "No. of Bills", "Oldest (Days)", `Outstanding > ${days} Days`, "Payment Cleared", "Cleared On", "Balance", "Payment Expected", "Expected On", "Remarks"];
-  const body = rows.map((r, i) => [i + 1, r.name, r.n, r.oldest || "", r.amt, r.cleared || "", toDate(r.clearedOn), r.balance, r.expected || "", toDate(r.expectedOn), r.remarks]);
-  const ws = XLSX.utils.aoa_to_sheet([head, ...body], { cellDates: true });
+  const head = ["S.No", "Customer", "No. of Bills", "Oldest (Days)", `Outstanding > ${days} Days`, "Received (Bill-wise)", "Received (On A/c)", "Total Received", "Balance", "Expected (Bill-wise)", "Expected (On A/c)", "Total Expected", "Cheque / Date Details & Remarks"];
+  const body = rows.map((r, i) => [i + 1, r.name, r.n, r.oldest || "", r.amt, r.recvBill || "", r.recvAcct || "", r.cleared, r.balance, r.expBill || "", r.expAcct || "", r.expected, details(r)]);
+  const ws = XLSX.utils.aoa_to_sheet([head, ...body]);
   const n = body.length;
   const last = n + 1;
   for (let r = 2; r <= last; r++) {
-    ["E", "F", "H", "I"].forEach((c) => { if (ws[`${c}${r}`]?.t === "n") ws[`${c}${r}`].z = "#,##0"; });
-    ["G", "J"].forEach((c) => { if (ws[`${c}${r}`]?.t === "d") ws[`${c}${r}`].z = "dd-mmm-yyyy"; });
+    ["E", "F", "G", "H", "I", "J", "K", "L"].forEach((c) => { if (ws[`${c}${r}`]?.t === "n") ws[`${c}${r}`].z = "#,##0"; });
+    // totals stay live if you edit the bill-wise / on-account columns in Excel
+    ws[`H${r}`] = { t: "n", f: `SUM(F${r}:G${r})`, v: rows[r - 2].cleared, z: "#,##0" };
+    ws[`L${r}`] = { t: "n", f: `SUM(J${r}:K${r})`, v: rows[r - 2].expected, z: "#,##0" };
   }
   const t = planTotals(rows);
   const tr = last + 1;
   XLSX.utils.sheet_add_aoa(ws, [["", "Total"]], { origin: `A${tr}` });
   const sum = (col, v) => (n ? { t: "n", f: `SUM(${col}2:${col}${last})`, v, z: "#,##0" } : { t: "n", v: 0, z: "#,##0" });
   ws[`C${tr}`] = { t: "n", f: n ? `SUM(C2:C${last})` : undefined, v: t.bills };
-  ws[`E${tr}`] = sum("E", t.amt);
-  ws[`F${tr}`] = sum("F", t.cleared);
-  ws[`H${tr}`] = sum("H", t.balance);
-  ws[`I${tr}`] = sum("I", t.expected);
-  ws["!ref"] = `A1:K${tr}`;
-  if (n) ws["!autofilter"] = { ref: `A1:K${last}` };
-  ws["!cols"] = [6, 34, 11, 12, 18, 16, 12, 14, 16, 12, 44].map((w) => ({ wch: w }));
+  [["E", t.amt], ["F", t.recvBill], ["G", t.recvAcct], ["H", t.cleared], ["I", t.balance], ["J", t.expBill], ["K", t.expAcct], ["L", t.expected]].forEach(([c, v]) => { ws[`${c}${tr}`] = sum(c, v); });
+  ws["!ref"] = `A1:M${tr}`;
+  if (n) ws["!autofilter"] = { ref: `A1:M${last}` };
+  ws["!cols"] = [6, 34, 11, 12, 18, 16, 16, 14, 14, 16, 16, 14, 60].map((w) => ({ wch: w }));
 
   const bhead = ["Customer", "Bill No", "Bill Date", "Days", "Outstanding", "Status"];
   const brows = [];
@@ -94,9 +130,27 @@ export function downloadPlanExcel({ rows, days }, filename) {
   if (brows.length) bs["!autofilter"] = { ref: `A1:F${brows.length + 1}` };
   bs["!cols"] = [34, 16, 12, 8, 14, 12].map((w) => ({ wch: w }));
 
+  // one line per cheque / expectation, with its date
+  const chead = ["Customer", "Type", "Date", "Cheque No / Ref", "Invoices", "Bill-wise", "On Account", "Total"];
+  const crows = [];
+  rows.forEach((r) => {
+    [["Received", r.recv], ["Expected", r.exp]].forEach(([type, list]) => list.forEach((e) => {
+      const byKey = new Map(r.bills.map((b) => [markKey(b), b.billNo]));
+      crows.push([r.name, type, toDate(e.on), e.ref || "", (e.keys || []).map((k) => short(byKey.get(k) || k.split("|")[0])).join(", "), num(e.billAmt) || "", num(e.acctAmt) || "", entryTotal(e)]);
+    }));
+  });
+  const cs = XLSX.utils.aoa_to_sheet([chead, ...crows], { cellDates: true });
+  for (let r = 2; r <= crows.length + 1; r++) {
+    if (cs[`C${r}`]?.t === "d") cs[`C${r}`].z = "dd-mmm-yyyy";
+    ["F", "G", "H"].forEach((c) => { if (cs[`${c}${r}`]?.t === "n") cs[`${c}${r}`].z = "#,##0"; });
+  }
+  if (crows.length) cs["!autofilter"] = { ref: `A1:H${crows.length + 1}` };
+  cs["!cols"] = [34, 10, 12, 18, 24, 14, 14, 14].map((w) => ({ wch: w }));
+
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Payment Plan");
   XLSX.utils.book_append_sheet(wb, bs, "Bill Details");
+  XLSX.utils.book_append_sheet(wb, cs, "Cheques & Expected");
   XLSX.writeFile(wb, filename);
 }
 
@@ -107,7 +161,7 @@ export async function buildPlanPdf({ rows, days, asOn, company }) {
   const doc = new jsPDF({ unit: "pt", format: "a4", orientation: "landscape" });
   const W = doc.internal.pageSize.getWidth();
   const H = doc.internal.pageSize.getHeight();
-  const M = 36;
+  const M = 28;
   doc.setFont("helvetica", "bold");
   doc.setFontSize(15);
   doc.setTextColor(0, 0, 0);
@@ -122,18 +176,19 @@ export async function buildPlanPdf({ rows, days, asOn, company }) {
   doc.text(`Payment Plan — customers with outstanding beyond ${days} days`, M, 76);
 
   const t = planTotals(rows);
-  const body = rows.map((r, i) => [i + 1, r.name, r.n, r.oldest || "-", rs(r.amt), r.cleared ? rs(r.cleared) : "-", r.clearedOn ? fmtDate(r.clearedOn) : "-", rs(r.balance), r.expected ? rs(r.expected) : "-", r.expectedOn ? fmtDate(r.expectedOn) : "-", r.remarks || ""]);
+  const d = (v) => (v ? rs(v) : "-");
+  const body = rows.map((r, i) => [i + 1, r.name, r.n, r.oldest || "-", rs(r.amt), d(r.recvBill), d(r.recvAcct), d(r.cleared), rs(r.balance), d(r.expBill), d(r.expAcct), d(r.expected), details(r)]);
   autoTable(doc, {
     startY: 88, margin: { left: M, right: M, bottom: 40 },
-    head: [["S.No", "Customer", "Bills", "Oldest (days)", `Outstanding > ${days}d (Rs.)`, "Payment Cleared (Rs.)", "Cleared On", "Balance (Rs.)", "Payment Expected (Rs.)", "Expected On", "Remarks"]],
-    body: body.length ? body : [[{ content: "No customers beyond the limit.", colSpan: 11, styles: { halign: "center" } }]],
-    foot: body.length ? [[{ content: "Total", colSpan: 4, styles: { halign: "right" } }, rs(t.amt), rs(t.cleared), "", rs(t.balance), rs(t.expected), "", ""]] : undefined,
+    head: [["S.No", "Customer", "Bills", "Oldest (days)", `Outstanding > ${days}d`, "Received Bill-wise", "Received On A/c", "Total Received", "Balance", "Expected Bill-wise", "Expected On A/c", "Total Expected", "Cheque / Date Details & Remarks"]],
+    body: body.length ? body : [[{ content: "No customers beyond the limit.", colSpan: 13, styles: { halign: "center" } }]],
+    foot: body.length ? [[{ content: "Total", colSpan: 4, styles: { halign: "right" } }, rs(t.amt), rs(t.recvBill), rs(t.recvAcct), rs(t.cleared), rs(t.balance), rs(t.expBill), rs(t.expAcct), rs(t.expected), ""]] : undefined,
     showFoot: "lastPage",
     theme: "grid",
-    styles: { font: "helvetica", fontSize: 8, cellPadding: 3.5, textColor: [0, 0, 0], lineColor: [150, 150, 150], lineWidth: 0.5, valign: "middle" },
-    headStyles: { fillColor: [235, 235, 235], textColor: [0, 0, 0], fontStyle: "bold", halign: "center", fontSize: 7.5 },
+    styles: { font: "helvetica", fontSize: 7, cellPadding: 3, textColor: [0, 0, 0], lineColor: [150, 150, 150], lineWidth: 0.5, valign: "middle" },
+    headStyles: { fillColor: [235, 235, 235], textColor: [0, 0, 0], fontStyle: "bold", halign: "center", fontSize: 6.5 },
     footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: "bold", halign: "right" },
-    columnStyles: { 0: { cellWidth: 26, halign: "center" }, 1: { cellWidth: 118 }, 2: { cellWidth: 30, halign: "center" }, 3: { cellWidth: 38, halign: "center" }, 4: { cellWidth: 62, halign: "right" }, 5: { cellWidth: 58, halign: "right" }, 6: { cellWidth: 60 }, 7: { cellWidth: 58, halign: "right" }, 8: { cellWidth: 62, halign: "right" }, 9: { cellWidth: 60 } },
+    columnStyles: { 0: { cellWidth: 22, halign: "center" }, 1: { cellWidth: 92 }, 2: { cellWidth: 24, halign: "center" }, 3: { cellWidth: 30, halign: "center" }, 4: { cellWidth: 52, halign: "right" }, 5: { cellWidth: 48, halign: "right" }, 6: { cellWidth: 44, halign: "right" }, 7: { cellWidth: 48, halign: "right" }, 8: { cellWidth: 48, halign: "right" }, 9: { cellWidth: 46, halign: "right" }, 10: { cellWidth: 44, halign: "right" }, 11: { cellWidth: 48, halign: "right" } },
   });
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {
