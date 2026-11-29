@@ -10,13 +10,24 @@ const rs = (n) => formatCurrency(n);
 const toDate = (iso) => (iso ? new Date(`${iso}T12:00:00Z`) : "");
 const num = (v) => Number(String(v ?? "").replace(/,/g, "")) || 0;
 
+// Invoice-wise marks: p.marks = { "billNo|date": { st: "R" (received) | "E" (expected), amt, no } }.
+// Amounts are taken from the invoices themselves — nothing is typed. "amt" is frozen when marked so a
+// Received invoice still counts after it disappears from the next outstanding upload.
+export const markKey = (b) => `${b.billNo}|${b.date}`;
+export const ST_LABEL = { R: "Received", E: "Expected" };
+
 function makeRow(key, name, old, net, p) {
   const amt = old.reduce((s, b) => s + b.outstanding, 0);
-  const cleared = num(p.cleared);
+  const marks = p.marks || {};
+  const useMarks = Object.keys(marks).length > 0;
+  const bills = old.map((b) => ({ ...b, st: marks[markKey(b)]?.st || "" }));
+  const cleared = useMarks ? Object.values(marks).reduce((s, m) => s + (m.st === "R" ? num(m.amt) : 0), 0) : num(p.cleared);
+  const expected = useMarks ? bills.reduce((s, b) => s + (b.st === "E" ? b.outstanding : 0), 0) : num(p.expected);
+  const balance = useMarks ? bills.reduce((s, b) => s + (b.st === "R" ? 0 : b.outstanding), 0) : Math.max(0, amt - cleared);
   return {
-    key, name, bills: old, n: old.length, oldest: old[0]?.days || 0, amt, net,
-    cleared, clearedOn: p.clearedOn || "", balance: Math.max(0, amt - cleared),
-    expected: num(p.expected), expectedOn: p.expectedOn || "", remarks: p.remarks || "", updatedAt: p.updatedAt || "",
+    key, name, bills, n: old.length, oldest: old[0]?.days || 0, amt, net, marks, useMarks,
+    cleared, clearedOn: p.clearedOn || "", balance,
+    expected, expectedOn: p.expectedOn || "", remarks: p.remarks || "", updatedAt: p.updatedAt || "",
   };
 }
 
@@ -27,14 +38,14 @@ export function buildPlanRows({ bills, days, plan = {} }) {
   groupParties(bills).forEach((g) => {
     const old = g.bills.filter((b) => b.outstanding > 0 && b.days > days).sort((a, b) => b.days - a.days);
     const p = plan[g.key] || {};
-    const has = p.cleared || p.expected || p.remarks || p.clearedOn || p.expectedOn;
+    const has = p.cleared || p.expected || p.remarks || p.clearedOn || p.expectedOn || Object.keys(p.marks || {}).length;
     if (!old.length && !has) return;
     seen.add(g.key);
     rows.push(makeRow(g.key, g.name, old, g.total, p));
   });
   // customers with saved plan details who are no longer beyond the limit (paid / cleared since the last upload)
   Object.entries(plan).forEach(([key, p]) => {
-    if (!seen.has(key) && p.name && (p.cleared || p.expected || p.remarks)) rows.push(makeRow(key, p.name, [], 0, p));
+    if (!seen.has(key) && p.name && (p.cleared || p.expected || p.remarks || Object.keys(p.marks || {}).length)) rows.push(makeRow(key, p.name, [], 0, p));
   });
   return rows.sort((a, b) => b.amt - a.amt || a.name.localeCompare(b.name));
 }
@@ -72,16 +83,16 @@ export function downloadPlanExcel({ rows, days }, filename) {
   if (n) ws["!autofilter"] = { ref: `A1:K${last}` };
   ws["!cols"] = [6, 34, 11, 12, 18, 16, 12, 14, 16, 12, 44].map((w) => ({ wch: w }));
 
-  const bhead = ["Customer", "Bill No", "Bill Date", "Days", "Outstanding"];
+  const bhead = ["Customer", "Bill No", "Bill Date", "Days", "Outstanding", "Status"];
   const brows = [];
-  rows.forEach((r) => r.bills.forEach((b) => brows.push([r.name, b.billNo, toDate(b.date), b.days, b.outstanding])));
+  rows.forEach((r) => r.bills.forEach((b) => brows.push([r.name, b.billNo, toDate(b.date), b.days, b.outstanding, ST_LABEL[b.st] || "Pending"])));
   const bs = XLSX.utils.aoa_to_sheet([bhead, ...brows], { cellDates: true });
   for (let r = 2; r <= brows.length + 1; r++) {
     if (bs[`C${r}`]?.t === "d") bs[`C${r}`].z = "dd-mmm-yyyy";
     if (bs[`E${r}`]?.t === "n") bs[`E${r}`].z = "#,##0";
   }
-  if (brows.length) bs["!autofilter"] = { ref: `A1:E${brows.length + 1}` };
-  bs["!cols"] = [34, 16, 12, 8, 14].map((w) => ({ wch: w }));
+  if (brows.length) bs["!autofilter"] = { ref: `A1:F${brows.length + 1}` };
+  bs["!cols"] = [34, 16, 12, 8, 14, 12].map((w) => ({ wch: w }));
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Payment Plan");
