@@ -2,10 +2,11 @@
 // Payment Cleared / Payment Expected (amount + date) / Remarks, ready to send to the mill (Excel or PDF).
 
 import { useMemo, useState } from "react";
-import { Download, FileText } from "lucide-react";
+import { Download, FileText, Plus } from "lucide-react";
+import Modal from "../components/Modal.jsx";
 import { formatCurrency, downloadBlob } from "../utils/helpers";
 import { fmtDate, shortInv, todayIso } from "../utils/outstanding";
-import { buildPlanRows, planTotals, downloadPlanExcel, buildPlanPdf, markKey } from "../utils/paymentPlan";
+import { buildPlanRows, planTotals, downloadPlanExcel, buildPlanPdf, markKey, entryText, entryTotal } from "../utils/paymentPlan";
 
 const inr = (n) => `₹${formatCurrency(n)}`;
 const inp = "border border-line rounded-lg px-2 py-1.5 text-sm bg-white w-full outline-none focus:border-ink2";
@@ -19,66 +20,148 @@ function Field({ label, children }) {
   );
 }
 
-const NEXT = { "": "E", E: "R", R: "" }; // tap an invoice: Pending → Expected → Received → Pending
-const CHIP = { "": "border-line bg-white hover:bg-paper", E: "border-thread bg-thread/10 text-thread", R: "border-loom bg-loom/10 text-loom" };
+const CHIP = { "": "border-line bg-white", E: "border-thread bg-thread/10 text-thread", R: "border-loom bg-loom/10 text-loom" };
 const MARK = { "": "", E: "⏳ ", R: "✓ " };
+const lab = "text-[11px] font-semibold text-muted uppercase tracking-wide";
+const n0 = (v) => Number(String(v ?? "").replace(/,/g, "")) || 0;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+
+// one cheque (received) or one expectation: date, cheque no, tapped invoices (bill-to-bill) and/or an on-account amount
+function EntryModal({ type, entry, bills, takenKeys, onSave, onDelete, onClose }) {
+  const recv = type === "recv";
+  const [on, setOn] = useState(entry?.on || (recv ? todayIso() : ""));
+  const [ref, setRef] = useState(entry?.ref || "");
+  const [keys, setKeys] = useState(() => new Set(entry?.keys || []));
+  const [billAmt, setBillAmt] = useState(entry ? String(entry.billAmt || "") : "");
+  const [billTouched, setBillTouched] = useState(!!entry && !!entry.billAmt);
+  const [acct, setAcct] = useState(entry ? String(entry.acctAmt || "") : "");
+  const picked = bills.filter((b) => keys.has(markKey(b)));
+  const autoBill = picked.reduce((s, b) => s + b.outstanding, 0);
+  const bill = billTouched ? n0(billAmt) : autoBill;
+  const total = bill + n0(acct);
+  const toggle = (b) => setKeys((k) => { const x = new Set(k); const id = markKey(b); x.has(id) ? x.delete(id) : x.add(id); return x; });
+  // keys of invoices that dropped out of the report are kept as they were
+  const kept = [...(entry?.keys || [])].filter((k) => !bills.some((b) => markKey(b) === k));
+  const save = () => onSave({ id: entry?.id || uid(), on, ref: ref.trim(), keys: [...[...keys].filter((k) => bills.some((b) => markKey(b) === k)), ...kept], billAmt: bill, acctAmt: n0(acct) });
+  return (
+    <Modal open onClose={onClose} title={`${entry ? "Edit" : "Add"} ${recv ? "cheque received" : "payment expected"}`} wide>
+      <div className="flex flex-col gap-3">
+        <div className={`grid gap-3 ${recv ? "grid-cols-2" : "grid-cols-1"}`}>
+          <div><label className={lab}>{recv ? "Cheque presented / deposit date" : "Expected on"}</label><input type="date" className={`${inp} mt-1`} value={on} onChange={(e) => setOn(e.target.value)} /></div>
+          {recv && <div><label className={lab}>Cheque no. / Tran ID</label><input className={`${inp} mt-1`} value={ref} onChange={(e) => setRef(e.target.value)} placeholder="optional" /></div>}
+        </div>
+        {bills.length > 0 && (
+          <div>
+            <label className={lab}>Bill-to-bill — tap the invoices</label>
+            <div className="flex flex-wrap gap-1.5 mt-1.5">
+              {bills.map((b) => {
+                const id = markKey(b);
+                const used = takenKeys.has(id) && !keys.has(id);
+                return (
+                  <button key={id} onClick={() => toggle(b)} disabled={used} title={used ? "Already in another entry" : ""}
+                    className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${keys.has(id) ? "bg-ink text-white border-ink" : "border-line hover:bg-paper"} ${used ? "opacity-40" : ""}`}>
+                    {shortInv(b.billNo)} <span className="opacity-70 font-medium">· {inr(b.outstanding)} · {b.days}d</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        )}
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <label className={lab}>Bill-wise amount ₹</label>
+            <input inputMode="decimal" className={`${inp} mt-1`} value={billTouched ? billAmt : autoBill || ""} onChange={(e) => { setBillTouched(true); setBillAmt(e.target.value.replace(/[^\d.,]/g, "")); }} placeholder="0" />
+            <div className="text-[10px] text-muted mt-0.5">Auto = tapped invoices; change it if the cheque is net of CD / part payment.</div>
+          </div>
+          <div>
+            <label className={lab}>On account ₹</label>
+            <input inputMode="decimal" className={`${inp} mt-1`} value={acct} onChange={(e) => setAcct(e.target.value.replace(/[^\d.,]/g, ""))} placeholder="0" />
+            <div className="text-[10px] text-muted mt-0.5">Amount not tied to any invoice.</div>
+          </div>
+        </div>
+        <div className="flex items-center justify-between border-t border-line pt-3">
+          <div className="text-sm">Total <b className="text-base">{inr(total)}</b></div>
+          <div className="flex gap-2">
+            {entry && <button onClick={onDelete} className="px-3 py-2 rounded-lg text-sm font-semibold border border-line text-rust hover:bg-paper">Delete</button>}
+            <button onClick={onClose} className="px-3 py-2 rounded-lg text-sm font-semibold border border-line hover:bg-paper">Cancel</button>
+            <button disabled={total <= 0} onClick={save} className="bg-ink text-white px-4 py-2 rounded-lg text-sm font-semibold disabled:opacity-40">Save</button>
+          </div>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function EntryList({ title, tone, list, bills, onAdd, onEdit }) {
+  const sumBill = list.reduce((s, e) => s + n0(e.billAmt), 0);
+  const sumAcct = list.reduce((s, e) => s + n0(e.acctAmt), 0);
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <span className={`text-[11px] font-semibold uppercase tracking-wide ${tone}`}>{title}</span>
+        <button onClick={onAdd} className="px-2.5 py-1 rounded-md border border-line text-[11px] font-semibold hover:bg-paper flex items-center gap-1"><Plus size={12} /> Add</button>
+      </div>
+      {list.map((e) => (
+        <button key={e.id} onClick={() => onEdit(e)} className="text-left border border-line rounded-lg px-2.5 py-1.5 hover:bg-paper/60 flex items-start justify-between gap-2">
+          <span className="text-xs min-w-0">{entryText(e, bills) || "—"}</span>
+          <b className="text-xs whitespace-nowrap">{inr(entryTotal(e))}</b>
+        </button>
+      ))}
+      {list.length > 0 && (
+        <div className="text-[11px] text-muted flex justify-between"><span>Bill-wise {inr(sumBill)} + On a/c {inr(sumAcct)}</span><b className="text-ink">{inr(sumBill + sumAcct)}</b></div>
+      )}
+    </div>
+  );
+}
 
 function PlanRow({ r, days, onChange }) {
-  const [clearedOn, setClearedOn] = useState(r.clearedOn);
-  const [expectedOn, setExpectedOn] = useState(r.expectedOn);
   const [remarks, setRemarks] = useState(r.remarks);
+  const [modal, setModal] = useState(null); // { type: "recv"|"exp", entry? }
   const save = (patch) => onChange(r.key, r.name, patch);
-  // amounts come from the invoices themselves; legacy typed amounts are cleared once invoice marks are used
-  const setMarks = (marks, extra = {}) => save({ marks, cleared: 0, expected: 0, ...extra });
-  const setOne = (b, st) => {
-    const marks = { ...r.marks };
-    if (st) marks[markKey(b)] = { st, amt: b.outstanding, no: b.billNo }; else delete marks[markKey(b)];
-    const extra = {};
-    if (st === "R" && !clearedOn) { const t = todayIso(); setClearedOn(t); extra.clearedOn = t; }
-    setMarks(marks, extra);
+  // writing entries retires the older single-amount fields
+  const saveLists = (recv, exp) => save({ recv, exp, marks: null, cleared: 0, expected: 0, clearedOn: "", expectedOn: "" });
+  const put = (type, e) => {
+    const list = type === "recv" ? r.recv : r.exp;
+    const next = list.some((x) => x.id === e.id) ? list.map((x) => (x.id === e.id ? e : x)) : [...list, e];
+    next.sort((a, b) => (a.on || "9").localeCompare(b.on || "9"));
+    type === "recv" ? saveLists(next, r.exp) : saveLists(r.recv, next);
+    setModal(null);
   };
-  const setAll = (st) => {
-    const marks = { ...r.marks };
-    r.bills.forEach((b) => { if (st) marks[markKey(b)] = { st, amt: b.outstanding, no: b.billNo }; else delete marks[markKey(b)]; });
-    const extra = {};
-    if (st === "R" && !clearedOn) { const t = todayIso(); setClearedOn(t); extra.clearedOn = t; }
-    setMarks(marks, extra);
-  };
-  const legacy = !r.useMarks && (r.cleared || r.expected);
+  const del = (type, id) => { type === "recv" ? saveLists(r.recv.filter((x) => x.id !== id), r.exp) : saveLists(r.recv, r.exp.filter((x) => x.id !== id)); setModal(null); };
+  const taken = (type) => new Set((type === "recv" ? r.recv : r.exp).flatMap((e) => e.keys || []));
+  const Fig = ({ label, v, cls }) => (<div><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">{label}</div><div className={`text-sm font-bold ${cls}`}>{inr(v)}</div></div>);
   return (
-    <div className="bg-white border border-line rounded-xl p-3 flex flex-col gap-2.5">
+    <div className="bg-white border border-line rounded-xl p-3 flex flex-col gap-3">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <div className="font-semibold text-sm truncate">{r.name}</div>
           <div className="text-[11px] text-muted">{r.n ? `${r.n} overdue bill${r.n > 1 ? "s" : ""} · oldest ${r.oldest} days` : `no longer beyond ${days} days`}</div>
         </div>
         <div className="flex gap-4 text-right">
-          <div><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">Overdue</div><div className="text-sm font-bold text-rust">{inr(r.amt)}</div></div>
-          <div><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">Received</div><div className="text-sm font-bold text-loom">{inr(r.cleared)}</div></div>
-          <div><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">Expected</div><div className="text-sm font-bold text-thread">{inr(r.expected)}</div></div>
+          <Fig label="Overdue" v={r.amt} cls="text-rust" />
+          <Fig label="Received" v={r.cleared} cls="text-loom" />
+          <Fig label="Balance" v={r.balance} cls="" />
+          <Fig label="Expected" v={r.expected} cls="text-thread" />
         </div>
       </div>
       {r.bills.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 items-center">
+        <div className="flex flex-wrap gap-1.5">
           {r.bills.map((b) => (
-            <button key={markKey(b)} onClick={() => setOne(b, NEXT[b.st])} title="Tap: Expected → Received → Pending"
-              className={`px-2.5 py-1.5 rounded-lg border text-xs font-semibold ${CHIP[b.st]}`}>
+            <span key={markKey(b)} className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${CHIP[b.st]}`}>
               {MARK[b.st]}{shortInv(b.billNo)} <span className="opacity-70 font-medium">· {inr(b.outstanding)} · {b.days}d</span>
-            </button>
+            </span>
           ))}
-          <span className="flex gap-1 ml-auto">
-            <button onClick={() => setAll("R")} className="px-2 py-1 rounded-md border border-line text-[11px] font-semibold hover:bg-paper">All received</button>
-            <button onClick={() => setAll("E")} className="px-2 py-1 rounded-md border border-line text-[11px] font-semibold hover:bg-paper">All expected</button>
-            <button onClick={() => setAll("")} className="px-2 py-1 rounded-md border border-line text-[11px] font-semibold hover:bg-paper">Reset</button>
-          </span>
         </div>
       )}
-      {legacy && <div className="text-[11px] text-muted">Earlier entry — cleared {inr(r.cleared)}, expected {inr(r.expected)}. Tap invoices above to switch to invoice-wise.</div>}
-      <div className="grid grid-cols-2 gap-2 sm:grid-cols-[130px_130px_1fr]">
-        <Field label="Received on"><input type="date" value={clearedOn} onChange={(e) => setClearedOn(e.target.value)} onBlur={() => save({ clearedOn })} className={inp} /></Field>
-        <Field label="Expected on"><input type="date" value={expectedOn} onChange={(e) => setExpectedOn(e.target.value)} onBlur={() => save({ expectedOn })} className={inp} /></Field>
-        <div className="col-span-2 sm:col-span-1"><Field label="Remarks"><input value={remarks} onChange={(e) => setRemarks(e.target.value)} onBlur={() => save({ remarks: remarks.trim() })} className={inp} placeholder="e.g. cheque promised Friday" /></Field></div>
+      <div className="grid gap-3 md:grid-cols-2">
+        <EntryList title="Cheques received" tone="text-loom" list={r.recv} bills={r.bills} onAdd={() => setModal({ type: "recv" })} onEdit={(entry) => setModal({ type: "recv", entry })} />
+        <EntryList title="Payment expected" tone="text-thread" list={r.exp} bills={r.bills} onAdd={() => setModal({ type: "exp" })} onEdit={(entry) => setModal({ type: "exp", entry })} />
       </div>
+      <label className="flex flex-col gap-0.5">
+        <span className="text-[10px] font-semibold uppercase tracking-wide text-muted">Remarks</span>
+        <input value={remarks} onChange={(e) => setRemarks(e.target.value)} onBlur={() => save({ remarks: remarks.trim() })} className={inp} placeholder="e.g. cheque promised Friday" />
+      </label>
+      {modal && <EntryModal type={modal.type} entry={modal.entry} bills={r.bills} takenKeys={taken(modal.type)} onSave={(e) => put(modal.type, e)} onDelete={() => del(modal.type, modal.entry.id)} onClose={() => setModal(null)} />}
     </div>
   );
 }
@@ -110,8 +193,8 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <Stat label={`Customers > ${days}d`} value={t.n} />
         <Stat label="Outstanding" value={inr(t.amt)} tone="text-rust" />
-        <Stat label="Payment received" value={inr(t.cleared)} tone="text-loom" />
-        <Stat label="Expected from customers" value={inr(t.expected)} tone="text-thread" />
+        <Stat label="Received (bill + on a/c)" value={inr(t.cleared)} tone="text-loom" />
+        <Stat label="Expected (bill + on a/c)" value={inr(t.expected)} tone="text-thread" />
       </div>
       <div className="flex gap-2 flex-wrap items-center">
         <label className="flex items-center gap-1.5 text-sm">Beyond
@@ -126,7 +209,7 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
           <button key={k} onClick={() => setSt(k)} className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${st === k ? "bg-ink text-white border-ink" : "border-line hover:bg-paper"}`}>{l}</button>
         ))}
       </div>
-      <p className="text-xs text-muted">Tap an overdue invoice to mark it: first tap = payment expected, second tap = payment received, third = back to pending. Amounts are picked up from the invoice automatically — set the dates and remarks per customer. Saved automatically. Bills under claim / difference are not included. Excel has the party-wise plan and an invoice-wise sheet with status; both exports are as on {fmtDate(asOn)}.</p>
+      <p className="text-xs text-muted">Add each cheque received (with its deposit date and cheque no.) and each expected payment — either bill-to-bill (tap the invoices) or on account (type the amount), or both in one entry. Bill-wise and on-account amounts are added together in the totals. Saved automatically. Bills under claim / difference are not included. Excel has the party-wise plan, an invoice-wise sheet and a cheque-by-cheque sheet; exports are as on {fmtDate(asOn)}.</p>
       {!shown.length && <div className="bg-white border border-line rounded-xl p-8 text-center text-sm text-muted">{rows.length ? "No customer matches the search." : `No customer has outstanding beyond ${days} days.`}</div>}
       {shown.map((r) => <PlanRow key={r.key + r.updatedAt} r={r} days={days} onChange={onChange} />)}
     </div>
