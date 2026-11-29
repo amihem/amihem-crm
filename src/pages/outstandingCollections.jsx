@@ -2,7 +2,9 @@
 // (Tuesday → Monday weeks) and issue the weekly Payment Advice to the supplier.
 
 import { useEffect, useMemo, useState } from "react";
-import { Plus, Pencil, Trash2, ChevronLeft, ChevronRight, Settings2, FileText, Download, MessageCircle, Wallet, CheckCircle2, Clock } from "lucide-react";
+import { Plus, Pencil, Trash2, ChevronLeft, ChevronRight, Settings2, FileText, Download, MessageCircle, Wallet, CheckCircle2, Clock, Upload } from "lucide-react";
+import * as XLSX from "xlsx";
+import { scanAdviceFile } from "../utils/adviceScan";
 import Modal from "../components/Modal.jsx";
 import KpiCard from "../components/KpiCard.jsx";
 import { downloadBlob } from "../utils/helpers";
@@ -27,6 +29,9 @@ export default function CollectionsTab({ groups, coll, updateColl, company, show
   const [off, setOff] = useState(new Set());
   const [advice, setAdvice] = useState(null); // { draft?:true, advice }
   const [profOpen, setProfOpen] = useState(false);
+  const [scan, setScan] = useState(null); // null | [{fileName, advNo, date, rows}]
+  const [scanBusy, setScanBusy] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
 
   const pending = coll.entries.filter((e) => !e.advNo);
   const inWeek = (e) => weekStartIso(e.depositDate) === week;
@@ -63,6 +68,52 @@ export default function CollectionsTab({ groups, coll, updateColl, company, show
     showToast(`Payment Advice ${adv.no} issued`);
   };
 
+  const onPick = async (e) => {
+    const files = [...(e.target.files || [])];
+    e.target.value = "";
+    if (!files.length) return;
+    setScanBusy(true);
+    const done = [];
+    for (const f of files) {
+      try {
+        const r = await scanAdviceFile(f);
+        if (r.rows.length) done.push(r); else showToast(`${f.name}: no payment rows found`, "error");
+      } catch (err) {
+        showToast(err?.message === "image" ? `${f.name}: photos/scans can't be read — use the PDF or Excel of the advice` : `${f.name}: couldn't read this file`, "error");
+      }
+    }
+    setScanBusy(false);
+    if (done.length) setScan(done);
+  };
+  const importScan = (list) => {
+    let added = 0;
+    updateColl((c) => {
+      let entries = [...c.entries];
+      let advices = [...c.advices];
+      let nextAdvNo = c.nextAdvNo || 0;
+      list.forEach((f) => {
+        const no = Number(f.advNo) || null;
+        const newRows = f.rows.filter((r) => r.use).map((r) => {
+          const { use, dup, warn, ...row } = r; // eslint-disable-line no-unused-vars
+          return { ...row, id: uid(), advNo: no, createdAt: new Date().toISOString() };
+        });
+        if (!newRows.length) return;
+        added += newRows.length;
+        entries = [...entries, ...newRows];
+        if (no) {
+          const old = advices.find((a) => a.no === no);
+          const rows = [...(old?.rows || []), ...newRows];
+          const adv = { no, date: f.date || old?.date || todayIso(), rows, total: adviceTotals(rows).amount, createdAt: old?.createdAt || new Date().toISOString() };
+          advices = [...advices.filter((a) => a.no !== no), adv];
+          nextAdvNo = Math.max(nextAdvNo, no + 1);
+        }
+      });
+      return { ...c, entries, advices, nextAdvNo };
+    });
+    setScan(null);
+    showToast(`${added} payment${added === 1 ? "" : "s"} loaded from advice`);
+  };
+
   return (
     <div className="flex flex-col gap-4">
       <div className="grid grid-cols-3 gap-3">
@@ -74,6 +125,11 @@ export default function CollectionsTab({ groups, coll, updateColl, company, show
       <div className="flex flex-wrap items-center gap-2">
         <button onClick={() => setForm({})} className="bg-ink text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2"><Plus size={15} /> Record collection</button>
         <button disabled={!chosen.length} onClick={() => setAdvice({ draft: true, rows: chosen })} className="bg-loom text-white px-4 py-2 rounded-lg text-sm font-semibold flex items-center gap-2 disabled:opacity-40"><FileText size={15} /> Prepare advice ({chosen.length})</button>
+        <label className={`px-4 py-2 rounded-lg text-sm font-semibold border border-line hover:bg-paper flex items-center gap-2 cursor-pointer ${scanBusy ? "opacity-50 pointer-events-none" : ""}`}>
+          <Upload size={15} /> {scanBusy ? "Reading…" : "Scan advice"}
+          <input type="file" multiple accept=".pdf,.xlsx,.xls,.csv,application/pdf" className="hidden" onChange={onPick} />
+        </label>
+        <button onClick={() => setReportOpen(true)} className="px-4 py-2 rounded-lg text-sm font-semibold border border-line hover:bg-paper flex items-center gap-2"><FileText size={15} /> Week report</button>
         <button onClick={() => setProfOpen(true)} className="p-2 rounded-lg border border-line hover:bg-paper ml-auto" aria-label="Advice details"><Settings2 size={16} /></button>
       </div>
 
@@ -133,6 +189,8 @@ export default function CollectionsTab({ groups, coll, updateColl, company, show
 
       {form && <CollectionForm groups={groups} entry={form.id ? form : null} onSave={saveEntry} onClose={() => setForm(null)} />}
       {advice && <AdviceModal key={advice.advice?.no || "draft"} state={advice} coll={coll} profile={profile} company={company} onIssue={issue} onClose={() => setAdvice(null)} showToast={showToast} />}
+      {scan && <ScanModal scans={scan} entries={coll.entries} onImport={importScan} onClose={() => setScan(null)} />}
+      {reportOpen && <WeekReportModal coll={coll} week={week} onClose={() => setReportOpen(false)} />}
       {profOpen && <ProfileModal profile={profile} onSave={(p) => { updateColl((c) => ({ ...c, profile: p })); setProfOpen(false); }} onClose={() => setProfOpen(false)} />}
     </div>
   );
@@ -324,6 +382,124 @@ function ProfileModal({ profile, onSave, onClose }) {
         <div className="flex justify-end gap-2">
           <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm font-semibold border border-line hover:bg-paper">Cancel</button>
           <button onClick={save} className="bg-ink text-white px-4 py-2 rounded-lg text-sm font-semibold">Save</button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------- scanned advice preview ----------------
+const dupKey = (r) => `${r.party}|${r.depositDate}|${Math.round(r.amount)}|${(r.ref || "").toLowerCase()}`.toLowerCase();
+
+function ScanModal({ scans, entries, onImport, onClose }) {
+  const [list, setList] = useState(() => {
+    const have = new Set(entries.map(dupKey));
+    return scans.map((f) => ({ ...f, rows: f.rows.map((r) => { const dup = have.has(dupKey(r)); return { ...r, dup, use: !dup }; }) }));
+  });
+  const patch = (fi, p) => setList((l) => l.map((f, i) => (i === fi ? { ...f, ...p } : f)));
+  const toggle = (fi, ri) => setList((l) => l.map((f, i) => (i === fi ? { ...f, rows: f.rows.map((r, j) => (j === ri ? { ...r, use: !r.use } : r)) } : f)));
+  const chosen = list.reduce((n, f) => n + f.rows.filter((r) => r.use).length, 0);
+  const total = list.reduce((s, f) => s + f.rows.filter((r) => r.use).reduce((a, r) => a + r.amount, 0), 0);
+  return (
+    <Modal open onClose={onClose} title="Scanned advice — check and load" wide>
+      <div className="flex flex-col gap-4">
+        {list.map((f, fi) => (
+          <div key={fi} className="border border-line rounded-xl p-3 flex flex-col gap-2">
+            <div className="text-xs text-muted truncate">{f.fileName}</div>
+            <div className="grid grid-cols-2 gap-3">
+              <div><label className={lab}>Advice no.</label><input inputMode="numeric" className={`${field} mt-1`} value={f.advNo} onChange={(e) => patch(fi, { advNo: e.target.value.replace(/\D/g, "") })} /></div>
+              <div><label className={lab}>Advice date</label><input type="date" className={`${field} mt-1`} value={f.date} onChange={(e) => patch(fi, { date: e.target.value })} /></div>
+            </div>
+            <div className="flex flex-col gap-1 max-h-[34vh] overflow-auto">
+              {f.rows.map((r, ri) => (
+                <label key={ri} className={`flex items-start gap-2 text-xs rounded-lg border px-2 py-1.5 ${r.use ? "border-line" : "border-line opacity-50"}`}>
+                  <input type="checkbox" className="mt-0.5" checked={r.use} onChange={() => toggle(fi, ri)} />
+                  <span className="min-w-0 flex-1">
+                    <b className="block truncate">{r.party}</b>
+                    <span className="text-muted">{dmyFull(r.depositDate)} · inv {r.invoices || "–"} · {r.mode || "–"}{r.ref ? ` · ${r.ref}` : ""}</span>
+                    {r.dup && <span className="ml-1 text-thread font-semibold">already recorded</span>}
+                    {r.warn && <span className="ml-1 text-rust font-semibold">check amounts</span>}
+                  </span>
+                  <b className="whitespace-nowrap">{inr(r.amount)}</b>
+                </label>
+              ))}
+            </div>
+          </div>
+        ))}
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs text-muted">{chosen} payment{chosen === 1 ? "" : "s"} · <b className="text-ink">{inr(total)}</b></span>
+          <span className="flex gap-2">
+            <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm font-semibold border border-line hover:bg-paper">Cancel</button>
+            <button disabled={!chosen} onClick={() => onImport(list)} className="bg-ink text-white px-4 py-2 rounded-lg text-sm font-semibold disabled:opacity-40">Load into collections</button>
+          </span>
+        </div>
+        <p className="text-[11px] text-muted">Loaded payments are marked as already advised under the advice no. shown, so they will not come in the next advice. Rows marked “already recorded” are skipped unless you tick them.</p>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------- weekly collection report (advised + pending, Tue → Mon) ----------------
+function WeekReportModal({ coll, week: w0, onClose }) {
+  const [week, setWeek] = useState(w0);
+  const list = useMemo(() => coll.entries.filter((e) => weekStartIso(e.depositDate) === week).sort((a, b) => a.depositDate.localeCompare(b.depositDate) || a.party.localeCompare(b.party)), [coll.entries, week]);
+  const tot = adviceTotals(list);
+  const byParty = useMemo(() => {
+    const m = new Map();
+    list.forEach((e) => { const x = m.get(e.party) || { party: e.party, n: 0, bill: 0, cd: 0, amount: 0, adv: new Set() }; x.n++; x.bill += e.billAmt; x.cd += e.cd; x.amount += e.amount; if (e.advNo) x.adv.add(e.advNo); m.set(e.party, x); });
+    return [...m.values()].sort((a, b) => b.amount - a.amount);
+  }, [list]);
+  const byMode = useMemo(() => { const m = {}; list.forEach((e) => { m[e.mode || "–"] = (m[e.mode || "–"] || 0) + e.amount; }); return Object.entries(m); }, [list]);
+  const recent = useMemo(() => {
+    const cur = weekStartIso(todayIso());
+    return Array.from({ length: 8 }, (_, i) => addDaysIso(cur, -7 * i)).map((wk) => ({ wk, amt: coll.entries.filter((e) => weekStartIso(e.depositDate) === wk).reduce((s, e) => s + e.amount, 0) }));
+  }, [coll.entries]);
+  const unadvised = list.filter((e) => !e.advNo).reduce((s, e) => s + e.amount, 0);
+
+  const excel = () => {
+    const head = ["S.No", "Party", "Deposit Date", "Invoice No", "Bill Amt", "CD", "GR", "Freight", "Amount", "Chq No / Tran ID", "Mode", "Advice No"];
+    const body = list.map((e, i) => [i + 1, e.party, dmyFull(e.depositDate), e.invoices, e.billAmt, e.cd, e.gr, e.freight, e.amount, e.ref, e.mode, e.advNo || "pending"]);
+    const ws = XLSX.utils.aoa_to_sheet([head, ...body, ["", "Total", "", "", tot.bill, tot.cd, tot.gr, tot.freight, tot.amount]]);
+    ws["!cols"] = [6, 34, 12, 18, 12, 10, 10, 10, 12, 20, 8, 10].map((x) => ({ wch: x }));
+    const ps = XLSX.utils.aoa_to_sheet([["Party", "Payments", "Bill Amt", "CD", "Amount"], ...byParty.map((p) => [p.party, p.n, p.bill, p.cd, p.amount]), ["Total", list.length, tot.bill, tot.cd, tot.amount]]);
+    ps["!cols"] = [34, 10, 14, 12, 14].map((x) => ({ wch: x }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "Collections");
+    XLSX.utils.book_append_sheet(wb, ps, "Party-wise");
+    XLSX.writeFile(wb, `Collection_Report_${week}.xlsx`);
+  };
+
+  return (
+    <Modal open onClose={onClose} title="Weekly collection report" wide>
+      <div className="flex flex-col gap-3">
+        <div className="flex items-center gap-2 flex-wrap">
+          <button onClick={() => setWeek(addDaysIso(week, -7))} className="p-2 rounded-lg border border-line hover:bg-paper" aria-label="Previous week"><ChevronLeft size={15} /></button>
+          <div className="text-sm font-semibold min-w-[170px] text-center">{weekLabel(week)}</div>
+          <button onClick={() => setWeek(addDaysIso(week, 7))} className="p-2 rounded-lg border border-line hover:bg-paper" aria-label="Next week"><ChevronRight size={15} /></button>
+          <button disabled={!list.length} onClick={excel} className="ml-auto px-3 py-2 rounded-lg text-sm font-semibold border border-line hover:bg-paper disabled:opacity-40 flex items-center gap-1.5"><Download size={14} /> Excel</button>
+        </div>
+        <div className="grid grid-cols-3 gap-2">
+          <div className="border border-line rounded-xl px-3 py-2"><div className={lab}>Collected</div><div className="font-bold">{inr(tot.amount)}</div></div>
+          <div className="border border-line rounded-xl px-3 py-2"><div className={lab}>Payments</div><div className="font-bold">{list.length}</div></div>
+          <div className="border border-line rounded-xl px-3 py-2"><div className={lab}>Not advised</div><div className="font-bold text-thread">{inr(unadvised)}</div></div>
+        </div>
+        {byMode.length > 0 && <div className="text-xs text-muted">{byMode.map(([m, a]) => `${m} ${inr(a)}`).join(" · ")}</div>}
+        <div className="flex flex-col gap-1 max-h-[38vh] overflow-auto">
+          {byParty.map((p) => (
+            <div key={p.party} className="flex items-center justify-between gap-3 text-sm border border-line rounded-lg px-2.5 py-1.5">
+              <div className="min-w-0"><div className="font-semibold truncate">{p.party}</div><div className="text-[11px] text-muted">{p.n} payment{p.n === 1 ? "" : "s"}{p.adv.size ? ` · advice ${[...p.adv].join(", ")}` : " · not advised"}</div></div>
+              <b className="whitespace-nowrap">{inr(p.amount)}</b>
+            </div>
+          ))}
+          {!byParty.length && <div className="text-center text-sm text-muted py-6">No collection in this week.</div>}
+        </div>
+        <div>
+          <div className={lab}>Last 8 weeks</div>
+          <div className="flex flex-col gap-1 mt-1">
+            {recent.map((r) => (
+              <button key={r.wk} onClick={() => setWeek(r.wk)} className={`flex justify-between text-xs rounded-lg border px-2.5 py-1.5 ${r.wk === week ? "bg-ink text-white border-ink" : "border-line hover:bg-paper"}`}><span>{weekLabel(r.wk)}</span><b>{inr(r.amt)}</b></button>
+            ))}
+          </div>
         </div>
       </div>
     </Modal>
