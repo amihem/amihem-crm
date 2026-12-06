@@ -113,6 +113,17 @@ export const LOW_STOCK_THRESHOLD = 2;
 
 export const PRICE_LIST_PACKING = ["LUMP", "ROLL", "FOLDED"];
 
+// ---------- Orders / Indents (PO received from customers) ----------
+export const ORDER_STATUS = ["Order Received", "Confirmed", "Placed with Mill", "Part Dispatched", "Dispatched", "Delivered", "Cancelled"];
+export const ORDER_CLOSED_STATUS = ["Delivered", "Cancelled"];
+export const ORDER_SOURCE = ["WhatsApp", "Phone", "Email", "Visit", "Excel", "Other"];
+export const ORDER_UNITS = ["Mtr", "Kg", "Yds", "Roll", "Pcs"];
+
+// Order { id, orderNo, date, customerId, poNumber, poDate, source, status, millName,
+//   deliveryDate, paymentTerms, commissionPct, poText, remarks,
+//   lines: [{ id, productId, productName, shade, qty, unit, rate, dispatchedQty }],
+//   createdAt, updatedAt }
+//
 // Shape reference (not enforced, just documentation):
 //
 // Customer { id, name, company, gst, city, state, country, buyerName,
