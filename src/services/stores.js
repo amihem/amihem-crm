@@ -10,4 +10,5 @@ export const STORES = {
   inventory: "inventory",
   attachments: "attachments",
   priceList: "price_list",
+  orders: "orders",
 };

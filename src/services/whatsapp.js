@@ -7,6 +7,8 @@
 
 import { getCompanyName } from "./companyProfile";
 import { computeFabricWeights } from "../utils/fabricWeight";
+import { orderQty, orderValue, orderPending, qtyText, num } from "../utils/orders";
+import { formatDate, formatCurrency } from "../utils/helpers";
 
 function signOff() {
   return `Regards\n${getCompanyName()}`;
@@ -102,3 +104,42 @@ export const TEMPLATE_LABELS = {
   thankYou: "Thank you",
   greeting: "Greeting",
 };
+
+// ---------- Orders / indents ----------
+// ctx comes from makeCtx(customers, products) in utils/orders.js so quality names
+// always come from the Product master.
+function orderBlock(o, ctx, { withRate = true, pendingOnly = false } = {}) {
+  return (o.lines || [])
+    .map((l, i) => ({ l, i, qty: pendingOnly ? Math.max(0, num(l.qty) - num(l.dispatchedQty)) : num(l.qty) }))
+    .filter((x) => x.qty > 0)
+    .map(({ l, i, qty }) => `${i + 1}. *${ctx.lineName(l)}*${l.shade ? ` — ${l.shade}` : ""}\n    ${qtyText(qty)} ${l.unit || "Mtr"}${withRate && num(l.rate) ? ` @ ${formatCurrency(l.rate)}` : ""}`)
+    .join("\n");
+}
+const refLine = (o) => `Order No: ${o.orderNo}${o.poNumber ? `  |  Your PO: ${o.poNumber}` : ""}`;
+
+const ORDER_TEMPLATES = {
+  // acknowledge the PO / confirm the order to the customer
+  confirm: (c, o, ctx) =>
+    `${getCompanyName()}\n\nDear *${partyName(c)}*,\n\nThank you for your order. Confirming the details:\n\n${refLine(o)}\n\n${orderBlock(o, ctx)}\n\nTotal: ${qtyText(orderQty(o))}${orderValue(o) ? `  |  Value: ${formatCurrency(orderValue(o))}` : ""}${o.deliveryDate ? `\nDelivery by: ${formatDate(o.deliveryDate)}` : ""}${o.paymentTerms ? `\nPayment terms: ${o.paymentTerms}` : ""}\n\nKindly confirm.\n\n${signOff()}`,
+
+  dispatch: (c, o, ctx) =>
+    `${getCompanyName()}\n\nDear *${partyName(c)}*,\n\nYour order has been dispatched:\n\n${refLine(o)}\n\n${orderBlock(o, ctx, { withRate: false })}\n\nKindly acknowledge on receipt.\n\n${signOff()}`,
+
+  // customer follow-up for pending quantity / due delivery
+  pending: (c, o, ctx) =>
+    `${getCompanyName()}\n\nDear *${partyName(c)}*,\n\nUpdate on your order:\n\n${refLine(o)}\n\nPending:\n${orderBlock(o, ctx, { withRate: false, pendingOnly: true }) || "-"}\n${o.deliveryDate ? `\nCommitted delivery: ${formatDate(o.deliveryDate)}\n` : ""}\nWe are following up with the mill and will keep you posted.\n\n${signOff()}`,
+
+  // indent to the mill (no customer number — pick the mill contact in WhatsApp)
+  mill: (c, o, ctx) =>
+    `${getCompanyName()}\n\n*INDENT*\n${refLine(o)}\nParty: *${partyName(c)}*\n\n${orderBlock(o, ctx)}\n\nTotal: ${qtyText(orderQty(o))}${o.deliveryDate ? `\nRequired by: ${formatDate(o.deliveryDate)}` : ""}${o.paymentTerms ? `\nPayment terms: ${o.paymentTerms}` : ""}\n\nKindly confirm rates and delivery.\n\n${signOff()}`,
+};
+
+export const ORDER_MESSAGE_LABELS = { confirm: "Order confirmation", dispatch: "Dispatch update", pending: "Pending / delivery follow-up", mill: "Indent to mill" };
+
+export function getOrderMessage(kind, customer, order, ctx) {
+  const fn = ORDER_TEMPLATES[kind];
+  return fn ? fn(customer || {}, order, ctx) : "";
+}
+
+// orderPending is re-exported only so callers need a single import
+export { orderPending };
