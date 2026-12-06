@@ -174,6 +174,30 @@ create table if not exists public.price_list (
 );
 create index if not exists price_list_user_idx on public.price_list (user_id);
 
+-- ---------- orders (PO / indent received from customers) ----------
+create table if not exists public.orders (
+  id uuid primary key,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  order_no text,
+  date date,
+  customer_id uuid references public.customers(id) on delete set null,
+  po_number text,
+  po_date date,
+  source text,
+  status text,
+  mill_name text,
+  delivery_date date,
+  payment_terms text,
+  commission_pct numeric,
+  po_text text,
+  remarks text,
+  lines jsonb default '[]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists orders_user_idx on public.orders (user_id);
+create index if not exists orders_customer_idx on public.orders (customer_id);
+
 -- ---------- collections (seasonal planner) ----------
 create table if not exists public.collections (
   id uuid primary key,
@@ -221,7 +245,7 @@ do $$
 declare
   t text;
 begin
-  for t in select unnest(array['customers','products','tickets','followups','calls','inventory','collections','visits','attachments','price_list'])
+  for t in select unnest(array['customers','products','tickets','followups','calls','inventory','collections','visits','attachments','price_list','orders'])
   loop
     execute format('alter table public.%I enable row level security;', t);
     execute format('create policy "select own rows" on public.%I for select using (auth.uid() = user_id);', t);
