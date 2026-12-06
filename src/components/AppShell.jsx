@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { LayoutDashboard, Users, FileText, LineChart, Package, FileBarChart, Tags, Wallet, Settings as SettingsIcon, LogOut, Sun, Moon, Layers, MoreHorizontal, X } from "lucide-react";
+import { LayoutDashboard, Users, FileText, LineChart, Package, FileBarChart, Tags, Wallet, Settings as SettingsIcon, LogOut, Sun, Moon, Layers, MoreHorizontal, X, ClipboardList } from "lucide-react";
 import { useAuth } from "../context/AuthContext.jsx";
 import { useTheme } from "../context/ThemeContext.jsx";
 import OverdueReminderPopup from "./OverdueReminderPopup.jsx";
@@ -12,6 +12,7 @@ const NAV = [
   { to: "/", label: "Dashboard", icon: LayoutDashboard },
   { to: "/outstanding", label: "Outstanding", icon: Wallet },
   { to: "/tickets", label: "Samples", icon: FileText },
+  { to: "/orders", label: "Orders", icon: ClipboardList },
   { to: "/analytics", label: "Analytics", icon: LineChart },
   { to: "/inventory", label: "Inventory", icon: Package },
   { to: "/price-list", label: "Price List", icon: Tags },
@@ -21,8 +22,9 @@ const NAV = [
 
 // Mobile bottom nav — Dashboard, Samples, Price List, Outstanding are the
 // daily-use slots; everything else (incl. Masters) lives in the "More" sheet.
-const MOBILE_NAV = [NAV[0], NAV[2], NAV[5], NAV[1]];
-const MORE_NAV = [NAV[3], NAV[4], NAV[6], NAV[7]]; // Analytics, Inventory, Reports, Masters
+const navOf = (to) => NAV.find((n) => n.to === to);
+const MOBILE_NAV = ["/", "/tickets", "/orders", "/outstanding"].map(navOf); // Dashboard, Samples, Orders, Outstanding
+const MORE_NAV = ["/price-list", "/analytics", "/inventory", "/reports", "/customers"].map(navOf); // Price List, Analytics, Inventory, Reports, Masters
 
 export default function AppShell() {
   const { session, permissions, logout } = useAuth();
