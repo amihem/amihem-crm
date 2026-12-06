@@ -9,6 +9,7 @@ export const CallsDomain = createDomainContext(STORES.calls);
 export const InventoryDomain = createDomainContext(STORES.inventory);
 export const AttachmentsDomain = createDomainContext(STORES.attachments);
 export const PriceListDomain = createDomainContext(STORES.priceList);
+export const OrdersDomain = createDomainContext(STORES.orders);
 
 export const useCustomers = CustomersDomain.useDomain;
 export const useProducts = ProductsDomain.useDomain;
@@ -18,6 +19,7 @@ export const useCalls = CallsDomain.useDomain;
 export const useInventory = InventoryDomain.useDomain;
 export const useAttachments = AttachmentsDomain.useDomain;
 export const usePriceList = PriceListDomain.useDomain;
+export const useOrders = OrdersDomain.useDomain;
 
 export function AppProviders({ children }) {
   return (
@@ -28,7 +30,9 @@ export function AppProviders({ children }) {
             <CallsDomain.Provider>
               <InventoryDomain.Provider>
                 <AttachmentsDomain.Provider>
-                  <PriceListDomain.Provider>{children}</PriceListDomain.Provider>
+                  <PriceListDomain.Provider>
+                    <OrdersDomain.Provider>{children}</OrdersDomain.Provider>
+                  </PriceListDomain.Provider>
                 </AttachmentsDomain.Provider>
               </InventoryDomain.Provider>
             </CallsDomain.Provider>
