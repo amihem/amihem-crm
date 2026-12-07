@@ -58,7 +58,7 @@ export default function Orders() {
   }, [orders]);
 
   const persist = async (o) => { const saved = await save(o); return saved; };
-  const onSaveOrder = async (o) => { await persist(o); setEditing(null); showToast(editing?.id ? "Order updated" : `Order ${o.orderNo} created`); };
+  const onSaveOrder = async (o) => { try { await persist(o); } catch { return; } setEditing(null); showToast(editing?.id ? "Order updated" : `Order ${o.orderNo} created`); };
   const setStatusOf = (o, s) => persist({ ...o, status: s, lines: ["Dispatched", "Delivered"].includes(s) ? o.lines.map((l) => ({ ...l, dispatchedQty: num(l.qty) })) : o.lines });
   const setDispatch = (o, lineId, v) => {
     const lines = o.lines.map((l) => (l.id === lineId ? { ...l, dispatchedQty: Math.min(num(v), num(l.qty)) } : l));
@@ -265,6 +265,7 @@ function ImportModal({ groups, orders, customers, onClose, onDone, saveOrder, sa
   const [list, setList] = useState(groups);
   const [createMissing, setCreateMissing] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(null);
   const toggle = (i) => setList((l) => l.map((g, j) => (j === i ? { ...g, use: !g.use } : g)));
   const ok = (g) => g.matched || createMissing;
   const chosen = list.filter((g) => g.use && ok(g));
@@ -273,19 +274,24 @@ function ImportModal({ groups, orders, customers, onClose, onDone, saveOrder, sa
     const made = new Map();
     let n = 0;
     let all = [...orders];
-    for (const g of chosen) {
-      let customerId = g.customerId;
-      if (!customerId) {
-        const key = g.customerName.toLowerCase();
-        if (!made.has(key)) made.set(key, (await saveCustomer({ id: newId(), name: g.customerName, status: "Active", category: "Manufacturer" })).id);
-        customerId = made.get(key);
+    try {
+      for (const g of chosen) {
+        let customerId = g.customerId;
+        if (!customerId) {
+          const key = g.customerName.toLowerCase();
+          if (!made.has(key)) made.set(key, (await saveCustomer({ id: newId(), name: g.customerName, status: "Active", category: "Manufacturer" })).id);
+          customerId = made.get(key);
+        }
+        const orderNo = nextOrderNo(all);
+        const o = { id: newId(), orderNo, date: g.date, customerId, poNumber: g.poNumber, poDate: "", source: "Excel", status: "Order Received", millName: g.millName, deliveryDate: g.deliveryDate, paymentTerms: g.paymentTerms, commissionPct: "", poText: "", remarks: g.remarks, lines: g.lines.map(({ inMaster, ...l }) => l) }; // eslint-disable-line no-unused-vars
+        await saveOrder(o); all = [...all, o]; n++;
       }
-      const orderNo = nextOrderNo(all);
-      const o = { id: newId(), orderNo, date: g.date, customerId, poNumber: g.poNumber, poDate: "", source: "Excel", status: "Order Received", millName: g.millName, deliveryDate: g.deliveryDate, paymentTerms: g.paymentTerms, commissionPct: "", poText: "", remarks: g.remarks, lines: g.lines.map(({ inMaster, ...l }) => l) }; // eslint-disable-line no-unused-vars
-      await saveOrder(o); all = [...all, o]; n++;
+      onDone(n);
+    } catch (err) {
+      // stop at the first failure (the save toast already shows the reason) instead of retrying every order
+      setBusy(false);
+      setFailed({ n, total: chosen.length, msg: String(err?.message || "") });
     }
-    setBusy(false);
-    onDone(n);
   };
   const missing = list.filter((g) => !g.matched).length;
   return (
@@ -310,6 +316,14 @@ function ImportModal({ groups, orders, customers, onClose, onDone, saveOrder, sa
             </label>
           ))}
         </div>
+        {failed && (
+          <div className="text-xs bg-rust/10 text-rust rounded-lg p-2.5 flex flex-col gap-1">
+            <b>Import stopped — {failed.n} of {failed.total} orders saved.</b>
+            {/orders/i.test(failed.msg) && /schema cache|does not exist|relation/i.test(failed.msg)
+              ? <span>Supabase me <b>orders</b> table abhi nahi bani hai. Supabase → SQL Editor me <b>orders-migration.sql</b> run karo, 1 minute baad dobara Import karo. Jo orders save ho chuke hain unhe dobara import mat karna (duplicate honge).</span>
+              : <span>{failed.msg || "Check your connection and try again."}</span>}
+          </div>
+        )}
         <div className="flex items-center justify-between gap-2">
           <span className="text-xs text-muted">{chosen.length} order{chosen.length === 1 ? "" : "s"} will be created</span>
           <span className="flex gap-2">
