@@ -121,7 +121,7 @@ export const ORDER_UNITS = ["Mtr", "Kg", "Yds", "Roll", "Pcs"];
 
 // Order { id, orderNo, date, customerId, poNumber, poDate, source, status, millName,
 //   deliveryDate, paymentTerms, commissionPct, poText, remarks,
-//   lines: [{ id, productId, productName, shade, qty, unit, rate, dispatchedQty }],
+//   lines: [{ id, productId, productName, shade, qty, unit, rate, dispatchedQty, receipts: [{ id, date, ref, qty }] }],  // one line per quality + shade
 //   createdAt, updatedAt }
 //
 // Shape reference (not enforced, just documentation):
