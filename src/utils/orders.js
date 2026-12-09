@@ -23,14 +23,21 @@ export function compact(n) {
   if (v >= 1e3) return `${sign}₹${(v / 1e3).toFixed(1)}k`;
   return `${sign}₹${Math.round(v)}`;
 }
-export const qtyText = (n) => (Math.round(n * 100) / 100).toLocaleString("en-IN");
+export function qtyText(n) { return (Math.round(n * 100) / 100).toLocaleString("en-IN"); }
 
 // ---------- per-order maths ----------
 export const lineAmt = (l) => num(l.qty) * num(l.rate);
 export const orderQty = (o) => (o.lines || []).reduce((s, l) => s + num(l.qty), 0);
 export const orderValue = (o) => (o.lines || []).reduce((s, l) => s + lineAmt(l), 0);
-export const orderDispatched = (o) => (o.lines || []).reduce((s, l) => s + Math.min(num(l.dispatchedQty), num(l.qty)), 0);
-export const orderPending = (o) => (o.lines || []).reduce((s, l) => s + Math.max(0, num(l.qty) - num(l.dispatchedQty)), 0);
+// Goods arrive in lots: line.receipts = [{ id, date, ref (challan / bill no), qty }]. Received may exceed the ordered qty.
+// line.dispatchedQty always holds the receipts' sum (older orders only have this number).
+export const lineReceived = (l) => (l.receipts?.length ? l.receipts.reduce((s, r) => s + num(r.qty), 0) : num(l.dispatchedQty));
+export const lineBalance = (l) => num(l.qty) - lineReceived(l); // negative = excess received
+export const orderDispatched = (o) => (o.lines || []).reduce((s, l) => s + lineReceived(l), 0);
+export const orderPending = (o) => (o.lines || []).reduce((s, l) => s + Math.max(0, lineBalance(l)), 0);
+export const orderExcess = (o) => (o.lines || []).reduce((s, l) => s + Math.max(0, -lineBalance(l)), 0);
+export const balText = (l) => { const b = lineBalance(l); return b > 0 ? `Balance ${qtyText(b)}` : b < 0 ? `Excess +${qtyText(-b)}` : "Complete"; };
+export const sortedLines = (o, ctx) => [...(o.lines || [])].sort((a, b) => ctx.lineName(a).localeCompare(ctx.lineName(b)) || String(a.shade || "").localeCompare(String(b.shade || "")));
 export const orderCommission = (o) => (orderValue(o) * num(o.commissionPct)) / 100;
 export const isOpen = (o) => !ORDER_CLOSED_STATUS.includes(o.status);
 export const daysLate = (o) => {
@@ -44,7 +51,7 @@ export function nextOrderNo(orders) {
   const max = orders.reduce((m, o) => Math.max(m, Number(String(o.orderNo || "").replace(/\D/g, "")) || 0), 0);
   return `ORD-${String(max + 1).padStart(4, "0")}`;
 }
-export const blankLine = () => ({ id: newId(), productId: "", productName: "", shade: "", qty: "", unit: "Mtr", rate: "", dispatchedQty: 0 });
+export const blankLine = () => ({ id: newId(), productId: "", productName: "", shade: "", qty: "", unit: "Mtr", rate: "", dispatchedQty: 0, receipts: [] });
 
 // Resolve ids against the masters once, so every screen / export reads the same names.
 export function makeCtx(customers, products) {
@@ -146,31 +153,67 @@ export function buildInsights(allOrders, ctx, tickets = [], [from, to] = ["", ""
 const toDate = (iso) => (iso ? new Date(`${String(iso).slice(0, 10)}T12:00:00Z`) : "");
 
 export function downloadOrdersExcel(list, ctx, filename, tickets = []) {
-  const head = ["Order No", "Date", "Customer", "PO No", "PO Date", "Source", "Status", "Mill", "Delivery Date", "Qty", "Value", "Dispatched", "Pending", "Commission %", "Commission", "Payment Terms", "Remarks"];
-  const rows = list.map((o) => [o.orderNo, toDate(o.date), ctx.customerName(o), o.poNumber || "", toDate(o.poDate), o.source || "", o.status, o.millName || "", toDate(o.deliveryDate), orderQty(o), orderValue(o), orderDispatched(o), orderPending(o), num(o.commissionPct) || "", orderCommission(o) || "", o.paymentTerms || "", o.remarks || ""]);
+  const wb = XLSX.utils.book_new();
+  const fmt = (ws, rows, dateCols, numCols) => {
+    for (let i = 0; i < rows; i++) {
+      const r = i + 2;
+      dateCols.forEach((c) => { if (ws[`${c}${r}`]?.t === "d") ws[`${c}${r}`].z = "dd-mmm-yyyy"; });
+      numCols.forEach((c) => { if (ws[`${c}${r}`]?.t === "n") ws[`${c}${r}`].z = "#,##0"; });
+    }
+  };
+
+  // 1) Order Lines — one row per quality + shade, order details repeated on every row (filter / pivot friendly)
+  const lhead = ["Order No", "Order Date", "Customer", "PO No", "Quality", "Shade", "Mill", "Ordered Qty", "Unit", "Rate", "Amount", "Received Qty", "Balance Qty", "Excess Qty", "Delivery By", "Status"];
+  const lrows = [];
+  list.forEach((o) => sortedLines(o, ctx).forEach((l) => {
+    const b = lineBalance(l);
+    lrows.push([o.orderNo, toDate(o.date), ctx.customerName(o), o.poNumber || "", ctx.lineName(l), l.shade || "", ctx.millOf(o, l), num(l.qty), l.unit || "", num(l.rate) || "", lineAmt(l) || "", lineReceived(l), Math.max(0, b), Math.max(0, -b), toDate(o.deliveryDate), o.status]);
+  }));
+  const ls = XLSX.utils.aoa_to_sheet([lhead, ...lrows], { cellDates: true });
+  fmt(ls, lrows.length, ["B", "O"], ["H", "J", "K", "L", "M", "N"]);
+  ls["!cols"] = [10, 12, 32, 12, 28, 14, 20, 11, 7, 9, 12, 11, 11, 10, 12, 16].map((w) => ({ wch: w }));
+  if (lrows.length) {
+    ls["!autofilter"] = { ref: `A1:P${lrows.length + 1}` };
+    const t = lrows.length + 2;
+    XLSX.utils.sheet_add_aoa(ls, [["Total"]], { origin: `A${t}` });
+    // formulas stay live under filters; cached values are written too so previews that do not calculate still show totals
+    ["H", "K", "L", "M", "N"].forEach((c) => { const i = c.charCodeAt(0) - 65; ls[`${c}${t}`] = { t: "n", f: `SUBTOTAL(9,${c}2:${c}${t - 1})`, v: lrows.reduce((a, r) => a + num(r[i]), 0), z: "#,##0" }; });
+    ls["!ref"] = `A1:P${t}`;
+  }
+  ls["!freeze"] = { xSplit: 0, ySplit: 1 };
+
+  // 2) Item-Shade summary — same quality + shade added up across the listed orders
+  const ish = new Map();
+  list.forEach((o) => (o.lines || []).forEach((l) => {
+    const k = `${ctx.lineName(l)}||${String(l.shade || "").trim().toLowerCase()}`;
+    const x = ish.get(k) || { q: ctx.lineName(l), sh: l.shade || "", orders: new Set(), qty: 0, rec: 0, bal: 0, val: 0 };
+    x.orders.add(o.id); x.qty += num(l.qty); x.rec += lineReceived(l); x.bal += Math.max(0, lineBalance(l)); x.val += lineAmt(l);
+    ish.set(k, x);
+  }));
+  const irows = [...ish.values()].sort((a, b) => a.q.localeCompare(b.q) || a.sh.localeCompare(b.sh)).map((x) => [x.q, x.sh, x.orders.size, x.qty, x.rec, x.bal, x.val]);
+  const is = XLSX.utils.aoa_to_sheet([["Quality", "Shade", "Orders", "Ordered Qty", "Received Qty", "Balance Qty", "Value"], ...irows]);
+  fmt(is, irows.length, [], ["D", "E", "F", "G"]);
+  is["!cols"] = [30, 16, 8, 13, 13, 12, 14].map((w) => ({ wch: w }));
+  if (irows.length) is["!autofilter"] = { ref: `A1:G${irows.length + 1}` };
+
+  // 3) Order Summary — one row per order (consolidated)
+  const head = ["Order No", "Date", "Customer", "PO No", "Source", "Status", "Mill", "Delivery By", "Qty", "Value", "Received", "Balance", "Excess", "Commission %", "Commission", "Payment Terms", "Remarks"];
+  const rows = list.map((o) => [o.orderNo, toDate(o.date), ctx.customerName(o), o.poNumber || "", o.source || "", o.status, o.millName || "", toDate(o.deliveryDate), orderQty(o), orderValue(o), orderDispatched(o), orderPending(o), orderExcess(o), num(o.commissionPct) || "", orderCommission(o) || "", o.paymentTerms || "", o.remarks || ""]);
   const ws = XLSX.utils.aoa_to_sheet([head, ...rows], { cellDates: true });
-  rows.forEach((_, i) => { const r = i + 2; ["B", "E", "I"].forEach((c) => { if (ws[`${c}${r}`]?.t === "d") ws[`${c}${r}`].z = "dd-mmm-yyyy"; }); ["J", "K", "L", "M", "O"].forEach((c) => { if (ws[`${c}${r}`]?.t === "n") ws[`${c}${r}`].z = "#,##0"; }); });
-  ws["!cols"] = [10, 12, 32, 14, 12, 11, 16, 20, 12, 10, 12, 10, 10, 10, 12, 16, 30].map((w) => ({ wch: w }));
+  fmt(ws, rows.length, ["B", "H"], ["I", "J", "K", "L", "M", "O"]);
+  ws["!cols"] = [10, 12, 32, 12, 11, 16, 20, 12, 10, 12, 10, 10, 10, 10, 12, 16, 30].map((w) => ({ wch: w }));
   if (rows.length) ws["!autofilter"] = { ref: `A1:Q${rows.length + 1}` };
 
-  const lhead = ["Order No", "Date", "Customer", "PO No", "Status", "Quality", "Shade", "Mill", "Qty", "Unit", "Rate", "Amount", "Dispatched", "Pending"];
-  const lrows = [];
-  list.forEach((o) => (o.lines || []).forEach((l) => lrows.push([o.orderNo, toDate(o.date), ctx.customerName(o), o.poNumber || "", o.status, ctx.lineName(l), l.shade || "", ctx.millOf(o, l), num(l.qty), l.unit || "", num(l.rate) || "", lineAmt(l), num(l.dispatchedQty), Math.max(0, num(l.qty) - num(l.dispatchedQty))])));
-  const ls = XLSX.utils.aoa_to_sheet([lhead, ...lrows], { cellDates: true });
-  lrows.forEach((_, i) => { const r = i + 2; if (ls[`B${r}`]?.t === "d") ls[`B${r}`].z = "dd-mmm-yyyy"; ["I", "K", "L", "M", "N"].forEach((c) => { if (ls[`${c}${r}`]?.t === "n") ls[`${c}${r}`].z = "#,##0"; }); });
-  ls["!cols"] = [10, 12, 32, 14, 16, 28, 14, 20, 10, 7, 9, 12, 11, 10].map((w) => ({ wch: w }));
-  if (lrows.length) ls["!autofilter"] = { ref: `A1:N${lrows.length + 1}` };
-
+  // 4) Customer / quality / mill / month totals
   const ins = buildInsights(list, ctx, tickets);
   const sum = (title, data) => [[title, "Orders", "Qty", "Value"], ...data.map((d) => [d.key, d.orders, d.qty, d.value]), []];
-  const ss = XLSX.utils.aoa_to_sheet([
-    ...sum("Customer-wise", [...ins.customers]), ...sum("Quality-wise", ins.qualities), ...sum("Mill-wise", ins.mills), ...sum("Month-wise", ins.months.map((m) => ({ ...m, key: m.label }))),
-  ]);
+  const ss = XLSX.utils.aoa_to_sheet([...sum("Customer-wise", ins.customers), ...sum("Quality-wise", ins.qualities), ...sum("Mill-wise", ins.mills), ...sum("Month-wise", ins.months.map((m) => ({ ...m, key: m.label })))]);
   ss["!cols"] = [36, 9, 12, 14].map((w) => ({ wch: w }));
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, "Orders");
+
   XLSX.utils.book_append_sheet(wb, ls, "Order Lines");
-  XLSX.utils.book_append_sheet(wb, ss, "Summary");
+  XLSX.utils.book_append_sheet(wb, is, "Item-Shade Summary");
+  XLSX.utils.book_append_sheet(wb, ws, "Order Summary");
+  XLSX.utils.book_append_sheet(wb, ss, "Totals");
   XLSX.writeFile(wb, filename);
 }
 
@@ -231,40 +274,52 @@ async function pdfLibs() {
   return { jsPDF, autoTable };
 }
 
-// Order confirmation / PO copy for one order
-export async function orderPdf(o, ctx) {
+// One order, item-wise and shade-wise. tracking=true adds Received / Balance columns (internal status copy);
+// the default is the clean confirmation that goes to the customer.
+export async function orderPdf(o, ctx, { tracking = false } = {}) {
   const { jsPDF, autoTable } = await pdfLibs();
   const doc = new jsPDF({ unit: "pt", format: "a4" });
   const W = doc.internal.pageSize.getWidth();
   const M = 36;
   const cust = ctx.cById.get(o.customerId) || {};
   doc.setFont("helvetica", "bold"); doc.setFontSize(16); doc.text(getCompanyName(), M, 48);
-  doc.setFontSize(10); doc.setFont("helvetica", "normal"); doc.text("ORDER CONFIRMATION", W - M, 48, { align: "right" });
+  doc.setFontSize(10); doc.setFont("helvetica", "normal"); doc.text(tracking ? "ORDER STATUS" : "ORDER CONFIRMATION", W - M, 48, { align: "right" });
   doc.setLineWidth(0.8); doc.line(M, 58, W - M, 58);
   doc.setFontSize(10);
   const L = [["Order No", o.orderNo], ["Order Date", formatDate(o.date)], ...(o.poNumber ? [["Customer PO", o.poNumber + (o.poDate ? ` (${formatDate(o.poDate)})` : "")]] : [])];
-  const R = [["Delivery By", o.deliveryDate ? formatDate(o.deliveryDate) : "-"], ...(o.paymentTerms ? [["Payment Terms", o.paymentTerms]] : [])];
+  const R = [["Delivery By", o.deliveryDate ? formatDate(o.deliveryDate) : "-"], ...(o.paymentTerms ? [["Payment Terms", o.paymentTerms]] : []), ...(tracking ? [["Status", o.status]] : [])];
   L.forEach(([k, v], i) => { doc.setFont("helvetica", "bold"); doc.text(`${k}:`, M, 78 + i * 15); doc.setFont("helvetica", "normal"); doc.text(String(v), M + 78, 78 + i * 15); });
   R.forEach(([k, v], i) => { doc.setFont("helvetica", "bold"); doc.text(`${k}:`, W / 2 + 10, 78 + i * 15); doc.setFont("helvetica", "normal"); doc.text(String(v), W / 2 + 92, 78 + i * 15); });
-  doc.setFont("helvetica", "bold"); doc.text("Customer:", M, 148); doc.setFont("helvetica", "normal");
-  doc.text([cust.name || "-", [cust.city, cust.state].filter(Boolean).join(", "), cust.gst ? `GST: ${cust.gst}` : ""].filter(Boolean), M + 56, 148);
-  const body = (o.lines || []).map((l, i) => [i + 1, ctx.lineName(l), l.shade || "-", qtyText(num(l.qty)), l.unit || "", num(l.rate) ? rs(l.rate) : "-", num(l.rate) ? rs(lineAmt(l)) : "-"]);
+  doc.setFont("helvetica", "bold"); doc.text("Customer:", M, 138); doc.setFont("helvetica", "normal");
+  doc.text([cust.name || "-", [cust.city, cust.state].filter(Boolean).join(", "), cust.gst ? `GST: ${cust.gst}` : ""].filter(Boolean), M + 56, 138);
+
+  const lines = sortedLines(o, ctx);
+  const priced = lines.some((l) => num(l.rate));
+  const head = ["S.No", "Item (Quality)", "Shade", "Qty", "Unit", ...(priced ? ["Rate", "Amount"] : []), ...(tracking ? ["Received", "Balance"] : [])];
+  const body = lines.map((l, i) => [i + 1, ctx.lineName(l), l.shade || "-", qtyText(num(l.qty)), l.unit || "", ...(priced ? [num(l.rate) ? rs(l.rate) : "-", num(l.rate) ? rs(lineAmt(l)) : "-"] : []), ...(tracking ? [qtyText(lineReceived(l)), balText(l).replace("Balance ", "").replace("Complete", "-")] : [])]);
+  const foot = [{ content: "Total", colSpan: 3, styles: { halign: "right" } }, qtyText(orderQty(o)), "", ...(priced ? ["", rs(orderValue(o))] : []), ...(tracking ? [qtyText(orderDispatched(o)), orderExcess(o) ? `+${qtyText(orderExcess(o))}` : qtyText(orderPending(o))] : [])];
+  const right = head.map((h, i) => (["Qty", "Rate", "Amount", "Received", "Balance"].includes(h) ? [i, { halign: "right" }] : null)).filter(Boolean);
   autoTable(doc, {
-    startY: 190, margin: { left: M, right: M },
-    head: [["S.No", "Quality", "Shade", "Qty", "Unit", "Rate", "Amount"]], body,
-    foot: [[{ content: "Total", colSpan: 3, styles: { halign: "right" } }, qtyText(orderQty(o)), "", "", rs(orderValue(o))]],
+    startY: 180, margin: { left: M, right: M }, head: [head], body, foot: [foot],
     theme: "grid", styles: { font: "helvetica", fontSize: 9, cellPadding: 4, textColor: [0, 0, 0], lineColor: [150, 150, 150], lineWidth: 0.5 },
     headStyles: { fillColor: [235, 235, 235], textColor: [0, 0, 0], fontStyle: "bold" }, footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: "bold" },
-    columnStyles: { 0: { cellWidth: 32, halign: "center" }, 3: { halign: "right" }, 5: { halign: "right" }, 6: { halign: "right" } },
+    columnStyles: { 0: { cellWidth: 32, halign: "center" }, ...Object.fromEntries(right) },
   });
   let y = doc.lastAutoTable.finalY + 20;
   if (o.remarks) { doc.setFont("helvetica", "bold"); doc.text("Remarks:", M, y); doc.setFont("helvetica", "normal"); doc.text(doc.splitTextToSize(o.remarks, W - 2 * M - 52), M + 52, y); y += 30; }
-  doc.setFontSize(8); doc.setTextColor(110, 110, 110);
-  doc.text("Rates and delivery as confirmed. Subject to mill availability and approval of shade.", M, doc.internal.pageSize.getHeight() - 28);
+  if (tracking) {
+    // lot-wise receipts under the table
+    const recs = [];
+    lines.forEach((l) => (l.receipts || []).forEach((r) => recs.push([r.date ? formatDate(r.date) : "-", ctx.lineName(l), l.shade || "-", qtyText(num(r.qty)), r.ref || ""])));
+    if (recs.length) autoTable(doc, { startY: y, margin: { left: M, right: M }, head: [["Received on", "Item", "Shade", "Qty", "Challan / Bill"]], body: recs, theme: "grid", styles: { font: "helvetica", fontSize: 8.5, cellPadding: 3, textColor: [0, 0, 0], lineColor: [150, 150, 150], lineWidth: 0.5 }, headStyles: { fillColor: [235, 235, 235], textColor: [0, 0, 0], fontStyle: "bold" }, columnStyles: { 3: { halign: "right" } } });
+  } else {
+    doc.setFontSize(8); doc.setTextColor(110, 110, 110);
+    doc.text("Rates and delivery as confirmed. Subject to mill availability and approval of shade.", M, doc.internal.pageSize.getHeight() - 28);
+  }
   return doc.output("blob");
 }
 
-// Orders report (landscape) for the filtered list
+// Orders report (landscape): one row per item + shade, order details shown once per order
 export async function ordersReportPdf(list, ctx, title) {
   const { jsPDF, autoTable } = await pdfLibs();
   const doc = new jsPDF({ unit: "pt", format: "a4", orientation: "landscape" });
@@ -274,16 +329,22 @@ export async function ordersReportPdf(list, ctx, title) {
   doc.setFont("helvetica", "normal"); doc.setFontSize(10); doc.text(`Date: ${formatDate(todayIso())}`, W - M, 42, { align: "right" });
   doc.line(M, 52, W - M, 52);
   doc.setFont("helvetica", "bold"); doc.setFontSize(12); doc.text(title, M, 72);
-  const body = list.map((o, i) => [i + 1, o.orderNo, formatDate(o.date), ctx.customerName(o), o.poNumber || "-", (o.lines || []).map((l) => `${ctx.lineName(l)}${l.shade ? ` ${l.shade}` : ""}`).join(", "), qtyText(orderQty(o)), rs(orderValue(o)), qtyText(orderPending(o)), o.deliveryDate ? formatDate(o.deliveryDate) : "-", o.status]);
+  const body = [];
+  list.forEach((o) => sortedLines(o, ctx).forEach((l, i) => {
+    const first = i === 0;
+    const b = lineBalance(l);
+    body.push([first ? o.orderNo : "", first ? formatDate(o.date) : "", first ? ctx.customerName(o) : "", first ? o.poNumber || "" : "", ctx.lineName(l), l.shade || "-", qtyText(num(l.qty)), l.unit || "", qtyText(lineReceived(l)), b > 0 ? qtyText(b) : b < 0 ? `+${qtyText(-b)}` : "-", first && o.deliveryDate ? formatDate(o.deliveryDate) : "", first ? o.status : ""]);
+  }));
+  const qty = list.reduce((s, o) => s + orderQty(o), 0);
   autoTable(doc, {
     startY: 84, margin: { left: M, right: M, bottom: 36 },
-    head: [["#", "Order", "Date", "Customer", "PO No", "Qualities", "Qty", "Value", "Pending", "Delivery", "Status"]],
-    body: body.length ? body : [[{ content: "No orders.", colSpan: 11, styles: { halign: "center" } }]],
-    foot: body.length ? [[{ content: "Total", colSpan: 6, styles: { halign: "right" } }, qtyText(list.reduce((s, o) => s + orderQty(o), 0)), rs(list.reduce((s, o) => s + orderValue(o), 0)), qtyText(list.reduce((s, o) => s + orderPending(o), 0)), "", ""]] : undefined,
+    head: [["Order", "Date", "Customer", "PO No", "Item (Quality)", "Shade", "Qty", "Unit", "Received", "Bal / Excess", "Delivery", "Status"]],
+    body: body.length ? body : [[{ content: "No orders.", colSpan: 12, styles: { halign: "center" } }]],
+    foot: body.length ? [[{ content: `Total — ${list.length} order${list.length === 1 ? "" : "s"}`, colSpan: 6, styles: { halign: "right" } }, qtyText(qty), "", qtyText(list.reduce((s, o) => s + orderDispatched(o), 0)), qtyText(list.reduce((s, o) => s + orderPending(o), 0)), "", ""]] : undefined,
     showFoot: "lastPage", theme: "grid",
     styles: { font: "helvetica", fontSize: 7.5, cellPadding: 3, textColor: [0, 0, 0], lineColor: [150, 150, 150], lineWidth: 0.5 },
     headStyles: { fillColor: [235, 235, 235], textColor: [0, 0, 0], fontStyle: "bold" }, footStyles: { fillColor: [245, 245, 245], textColor: [0, 0, 0], fontStyle: "bold" },
-    columnStyles: { 0: { cellWidth: 20, halign: "center" }, 6: { halign: "right" }, 7: { halign: "right" }, 8: { halign: "right" } },
+    columnStyles: { 6: { halign: "right" }, 8: { halign: "right" }, 9: { halign: "right" } },
   });
   const pages = doc.getNumberOfPages();
   for (let i = 1; i <= pages; i++) { doc.setPage(i); doc.setFont("helvetica", "normal"); doc.setFontSize(8); doc.setTextColor(110, 110, 110); doc.text(`Page ${i} of ${pages}`, W - M, doc.internal.pageSize.getHeight() - 18, { align: "right" }); }
