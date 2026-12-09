@@ -11,7 +11,7 @@ import { ORDER_STATUS, ORDER_CLOSED_STATUS } from "../data/schema";
 import { buildWhatsAppLink, getOrderMessage, ORDER_MESSAGE_LABELS } from "../services/whatsapp";
 import { formatDate, downloadBlob, shareOrDownloadPDF, newId } from "../utils/helpers";
 import {
-  makeCtx, filterOrders, orderQty, orderValue, orderPending, orderDispatched, isOpen, daysLate, lineAmt, num, qtyText, inr, compact, nextOrderNo, rangeBounds,
+  makeCtx, filterOrders, orderQty, orderValue, orderPending, orderDispatched, orderExcess, lineReceived, lineBalance, balText, sortedLines, isOpen, daysLate, lineAmt, num, qtyText, inr, compact, nextOrderNo, rangeBounds, todayIso,
   downloadOrdersExcel, downloadOrderTemplate, parseOrderExcel, orderPdf, ordersReportPdf,
 } from "../utils/orders";
 
@@ -59,15 +59,33 @@ export default function Orders() {
 
   const persist = async (o) => { const saved = await save(o); return saved; };
   const onSaveOrder = async (o) => { try { await persist(o); } catch { return; } setEditing(null); showToast(editing?.id ? "Order updated" : `Order ${o.orderNo} created`); };
-  const setStatusOf = (o, s) => persist({ ...o, status: s, lines: ["Dispatched", "Delivered"].includes(s) ? o.lines.map((l) => ({ ...l, dispatchedQty: num(l.qty) })) : o.lines });
-  const setDispatch = (o, lineId, v) => {
-    const lines = o.lines.map((l) => (l.id === lineId ? { ...l, dispatchedQty: Math.min(num(v), num(l.qty)) } : l));
-    const all = lines.every((l) => num(l.dispatchedQty) >= num(l.qty));
-    const any = lines.some((l) => num(l.dispatchedQty) > 0);
-    const auto = !ORDER_CLOSED_STATUS.includes(o.status) ? (all ? "Dispatched" : any ? "Part Dispatched" : o.status) : o.status;
-    return persist({ ...o, lines, status: auto });
+  // receipts are lot-wise (date, challan / bill no, qty) and may add up to more than the ordered qty
+  const withReceipt = (l, r) => {
+    const base = l.receipts?.length ? l.receipts : num(l.dispatchedQty) ? [{ id: newId(), date: "", ref: "Earlier", qty: num(l.dispatchedQty) }] : [];
+    const receipts = r ? [...base, r] : base;
+    return { ...l, receipts, dispatchedQty: receipts.reduce((x, y) => x + num(y.qty), 0) };
   };
-  const dup = (o) => { const { id, createdAt, updatedAt, ...rest } = o; setEditing({ ...rest, orderNo: nextOrderNo(orders), date: blankOrder(orders).date, status: "Order Received", poNumber: "", poDate: "", lines: o.lines.map((l) => ({ ...l, id: newId(), dispatchedQty: 0 })) }); setOpenId(null); }; // eslint-disable-line no-unused-vars
+  const autoStatus = (o, lines) => {
+    if (ORDER_CLOSED_STATUS.includes(o.status)) return o.status;
+    const all = lines.every((l) => lineReceived(l) >= num(l.qty));
+    const any = lines.some((l) => lineReceived(l) > 0);
+    return all ? "Dispatched" : any ? "Part Dispatched" : o.status;
+  };
+  const setReceipts = (o, lineId, receipts) => {
+    const lines = o.lines.map((l) => (l.id === lineId ? { ...l, receipts, dispatchedQty: receipts.reduce((x, y) => x + num(y.qty), 0) } : l));
+    return persist({ ...o, lines, status: autoStatus(o, lines) });
+  };
+  const addReceipt = (o, lineId, r) => {
+    const lines = o.lines.map((l) => (l.id === lineId ? withReceipt(l, { id: newId(), ...r }) : l));
+    return persist({ ...o, lines, status: autoStatus(o, lines) });
+  };
+  const setStatusOf = (o, s) => {
+    // marking Dispatched / Delivered books whatever is still short as one receipt
+    const fill = ["Dispatched", "Delivered"].includes(s);
+    const lines = fill ? o.lines.map((l) => (lineBalance(l) > 0 ? withReceipt(l, { id: newId(), date: todayIso(), ref: `Marked ${s}`, qty: lineBalance(l) }) : l)) : o.lines;
+    return persist({ ...o, status: s, lines });
+  };
+  const dup = (o) => { const { id, createdAt, updatedAt, ...rest } = o; setEditing({ ...rest, orderNo: nextOrderNo(orders), date: blankOrder(orders).date, status: "Order Received", poNumber: "", poDate: "", lines: o.lines.map((l) => ({ ...l, id: newId(), dispatchedQty: 0, receipts: [] })) }); setOpenId(null); }; // eslint-disable-line no-unused-vars
   const del = async (o) => {
     if (!(await confirmDialog(`Delete order ${o.orderNo}? This cannot be undone.`))) return;
     await remove(o.id); setOpenId(null); showToast("Order deleted");
@@ -186,7 +204,7 @@ export default function Orders() {
       </Modal>
 
       <Modal open={!!opened} onClose={() => setOpenId(null)} title={opened ? `${opened.orderNo} · ${ctx.customerName(opened)}` : ""} wide>
-        {opened && <OrderDetail o={opened} ctx={ctx} onStatus={setStatusOf} onDispatch={setDispatch} onEdit={() => { setEditing(opened); setOpenId(null); }} onDup={() => dup(opened)} onDelete={() => del(opened)} />}
+        {opened && <OrderDetail o={opened} ctx={ctx} onStatus={setStatusOf} onAddReceipt={addReceipt} onSetReceipts={setReceipts} onEdit={() => { setEditing(opened); setOpenId(null); }} onDup={() => dup(opened)} onDelete={() => del(opened)} />}
       </Modal>
 
       {importing && <ImportModal groups={importing} orders={orders} customers={customers} onClose={() => setImporting(false)}
@@ -196,7 +214,7 @@ export default function Orders() {
 }
 
 // ---------- order detail: dispatch tracking, WhatsApp, PDF ----------
-function OrderDetail({ o, ctx, onStatus, onDispatch, onEdit, onDup, onDelete }) {
+function OrderDetail({ o, ctx, onStatus, onAddReceipt, onSetReceipts, onEdit, onDup, onDelete }) {
   const cust = ctx.cById.get(o.customerId);
   const showToast = useToast();
   const wa = (kind) => {
@@ -208,6 +226,7 @@ function OrderDetail({ o, ctx, onStatus, onDispatch, onEdit, onDup, onDelete }) 
   const pdfName = `${o.orderNo}.pdf`;
   const sharePdf = async () => shareOrDownloadPDF(pdfName, await orderPdf(o, ctx), cust?.whatsapp || cust?.phone);
   const dlPdf = async () => downloadBlob(pdfName, await orderPdf(o, ctx));
+  const dlStatus = async () => downloadBlob(`${o.orderNo}-status.pdf`, await orderPdf(o, ctx, { tracking: true }));
   const late = daysLate(o);
   return (
     <div className="flex flex-col gap-4">
@@ -223,18 +242,11 @@ function OrderDetail({ o, ctx, onStatus, onDispatch, onEdit, onDup, onDelete }) 
       </div>
 
       <div className="flex flex-col gap-2">
-        {(o.lines || []).map((l) => (
-          <div key={l.id} className="border border-line rounded-xl p-2.5 flex flex-col gap-1.5">
-            <div className="flex justify-between gap-2 text-sm"><b className="truncate">{ctx.lineName(l)}{l.shade ? ` — ${l.shade}` : ""}</b><b className="whitespace-nowrap">{num(l.rate) ? inr(lineAmt(l)) : ""}</b></div>
-            <div className="flex items-center justify-between gap-2 text-xs text-muted">
-              <span>{qtyText(num(l.qty))} {l.unit}{num(l.rate) ? ` @ ${inr(l.rate)}` : ""}</span>
-              <label className="flex items-center gap-1.5">Dispatched
-                <input inputMode="decimal" defaultValue={num(l.dispatchedQty) || ""} key={`${l.id}-${l.dispatchedQty}`} onBlur={(e) => { if (num(e.target.value) !== num(l.dispatchedQty)) onDispatch(o, l.id, e.target.value); }} className="border border-line rounded-md px-2 py-1 w-20 text-right text-xs text-ink bg-white" />
-              </label>
-            </div>
-          </div>
-        ))}
-        <div className="flex justify-between text-sm px-1"><span className="text-muted">Total {qtyText(orderQty(o))} · pending {qtyText(orderPending(o))}</span><b>{inr(orderValue(o))}</b></div>
+        {sortedLines(o, ctx).map((l) => <LineReceipts key={l.id} l={l} name={ctx.lineName(l)} onAdd={(r) => onAddReceipt(o, l.id, r)} onSet={(rs) => onSetReceipts(o, l.id, rs)} />)}
+        <div className="flex justify-between text-sm px-1">
+          <span className="text-muted">Ordered {qtyText(orderQty(o))} · received {qtyText(orderDispatched(o))} · {orderExcess(o) ? <b className="text-thread">excess +{qtyText(orderExcess(o))}</b> : `pending ${qtyText(orderPending(o))}`}</span>
+          <b>{inr(orderValue(o))}</b>
+        </div>
       </div>
 
       {(o.remarks || o.poText) && (
@@ -250,12 +262,51 @@ function OrderDetail({ o, ctx, onStatus, onDispatch, onEdit, onDup, onDelete }) 
       <div className="flex gap-2 flex-wrap items-center border-t border-line pt-3">
         <button onClick={sharePdf} className="px-3 py-2 rounded-lg border border-line text-xs font-semibold hover:bg-paper flex items-center gap-1.5"><Share2 size={13} /> Share PDF</button>
         <button onClick={dlPdf} className="px-3 py-2 rounded-lg border border-line text-xs font-semibold hover:bg-paper flex items-center gap-1.5"><FileText size={13} /> PDF</button>
+        <button onClick={dlStatus} className="px-3 py-2 rounded-lg border border-line text-xs font-semibold hover:bg-paper flex items-center gap-1.5"><FileText size={13} /> Status PDF</button>
         <span className="ml-auto flex gap-2">
           <button onClick={onDup} className="p-2 rounded-lg border border-line hover:bg-paper" aria-label="Duplicate"><Copy size={14} /></button>
           <button onClick={onEdit} className="px-3 py-2 rounded-lg bg-ink text-white text-xs font-semibold flex items-center gap-1.5"><Pencil size={13} /> Edit</button>
           <button onClick={onDelete} className="p-2 rounded-lg border border-line text-rust hover:bg-paper" aria-label="Delete"><Trash2 size={14} /></button>
         </span>
       </div>
+    </div>
+  );
+}
+
+// one item + shade: ordered vs received, lot-wise receipts (excess allowed)
+function LineReceipts({ l, name, onAdd, onSet }) {
+  const [adding, setAdding] = useState(false);
+  const [date, setDate] = useState(todayIso());
+  const [qty, setQty] = useState("");
+  const [ref, setRef] = useState("");
+  const rec = lineReceived(l);
+  const b = lineBalance(l);
+  const list = l.receipts?.length ? l.receipts : num(l.dispatchedQty) ? [{ id: "earlier", date: "", ref: "Earlier record", qty: num(l.dispatchedQty) }] : [];
+  const save = () => { if (num(qty) <= 0) return; onAdd({ date, ref: ref.trim(), qty: num(qty) }); setQty(""); setRef(""); setAdding(false); };
+  return (
+    <div className="border border-line rounded-xl p-2.5 flex flex-col gap-1.5">
+      <div className="flex justify-between gap-2 text-sm"><b className="truncate">{name}{l.shade ? ` — ${l.shade}` : ""}</b><b className="whitespace-nowrap">{num(l.rate) ? inr(lineAmt(l)) : ""}</b></div>
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="text-muted">Ordered <b className="text-ink">{qtyText(num(l.qty))}</b> {l.unit} · Received <b className="text-ink">{qtyText(rec)}</b></span>
+        <b className={b < 0 ? "text-thread" : b === 0 ? "text-loom" : "text-ink"}>{balText(l)}</b>
+      </div>
+      {list.map((r) => (
+        <div key={r.id} className="flex items-center justify-between gap-2 text-[11px] bg-paper rounded-md px-2 py-1">
+          <span className="truncate">{r.date ? formatDate(r.date) : "—"}{r.ref ? ` · ${r.ref}` : ""}</span>
+          <span className="flex items-center gap-2 shrink-0"><b>{qtyText(num(r.qty))}</b>{l.receipts?.length > 0 && <button onClick={() => onSet(l.receipts.filter((x) => x.id !== r.id))} className="text-rust" aria-label="Remove receipt"><Trash2 size={11} /></button>}</span>
+        </div>
+      ))}
+      {adding ? (
+        <div className="grid grid-cols-[1fr_1fr] gap-1.5">
+          <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="border border-line rounded-md px-2 py-1.5 text-xs bg-white" />
+          <input inputMode="decimal" placeholder="Qty received" value={qty} onChange={(e) => setQty(e.target.value.replace(/[^\d.,]/g, ""))} className="border border-line rounded-md px-2 py-1.5 text-xs bg-white" />
+          <input placeholder="Challan / bill no (optional)" value={ref} onChange={(e) => setRef(e.target.value)} className="border border-line rounded-md px-2 py-1.5 text-xs bg-white col-span-2" />
+          <button onClick={() => setAdding(false)} className="px-2 py-1.5 rounded-md border border-line text-xs font-semibold">Cancel</button>
+          <button onClick={save} disabled={num(qty) <= 0} className="px-2 py-1.5 rounded-md bg-ink text-white text-xs font-semibold disabled:opacity-40">Add receipt</button>
+        </div>
+      ) : (
+        <button onClick={() => setAdding(true)} className="self-start text-[11px] font-semibold text-ink2 flex items-center gap-1"><Plus size={12} /> Add received qty</button>
+      )}
     </div>
   );
 }

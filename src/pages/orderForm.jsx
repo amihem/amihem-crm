@@ -29,6 +29,7 @@ export default function OrderForm({ initial, customers, products, onSaveCustomer
     if (p?.millName && !f.millName) setF((x) => ({ ...x, millName: p.millName }));
   };
   const addLine = () => setF((x) => ({ ...x, lines: [...x.lines, blankLine()] }));
+  const addShade = (l) => setF((x) => { const i = x.lines.findIndex((y) => y.id === l.id); const copy = { ...blankLine(), productId: l.productId, productName: l.productName, unit: l.unit, rate: l.rate }; const lines = [...x.lines]; lines.splice(i + 1, 0, copy); return { ...x, lines }; });
   const removeLine = (id) => setF((x) => ({ ...x, lines: x.lines.length > 1 ? x.lines.filter((l) => l.id !== id) : x.lines }));
 
   const valid = f.lines.filter((l) => (l.productId || l.productName) && num(l.qty) > 0);
@@ -38,7 +39,7 @@ export default function OrderForm({ initial, customers, products, onSaveCustomer
   const submit = (e) => {
     e.preventDefault();
     if (!f.customerId || !valid.length) return;
-    onSave({ ...f, id: f.id || newId(), lines: valid.map((l) => ({ ...l, qty: num(l.qty), rate: l.rate === "" ? "" : num(l.rate), dispatchedQty: num(l.dispatchedQty) })), commissionPct: f.commissionPct === "" ? "" : num(f.commissionPct) });
+    onSave({ ...f, id: f.id || newId(), lines: valid.map((l) => ({ ...l, qty: num(l.qty), rate: l.rate === "" ? "" : num(l.rate), dispatchedQty: num(l.dispatchedQty), receipts: l.receipts || [] })), commissionPct: f.commissionPct === "" ? "" : num(f.commissionPct) });
   };
 
   return (
@@ -81,7 +82,10 @@ export default function OrderForm({ initial, customers, products, onSaveCustomer
                 <Select options={ORDER_UNITS} value={l.unit} onChange={(e) => setLine(l.id, { unit: e.target.value })} />
                 <TextInput placeholder="Rate ₹" inputMode="decimal" value={l.rate} onChange={(e) => setLine(l.id, { rate: e.target.value.replace(/[^\d.,]/g, "") })} />
               </div>
-              {num(l.rate) > 0 && num(l.qty) > 0 && <div className="text-xs text-muted text-right">Amount <b className="text-ink">{inr(lineAmt(l))}</b></div>}
+              <div className="flex items-center justify-between text-xs">
+                {l.productId || l.productName ? <button type="button" onClick={() => addShade(l)} className="font-semibold text-ink2 flex items-center gap-1"><Plus size={12} /> Same quality, another shade</button> : <span />}
+                {num(l.rate) > 0 && num(l.qty) > 0 && <span className="text-muted">Amount <b className="text-ink">{inr(lineAmt(l))}</b></span>}
+              </div>
             </div>
           ))}
         </div>
