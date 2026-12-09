@@ -7,7 +7,7 @@
 
 import { getCompanyName } from "./companyProfile";
 import { computeFabricWeights } from "../utils/fabricWeight";
-import { orderQty, orderValue, orderPending, qtyText, num } from "../utils/orders";
+import { lineBalance, orderQty, orderValue, orderPending, qtyText, num } from "../utils/orders";
 import { formatDate, formatCurrency } from "../utils/helpers";
 
 function signOff() {
@@ -110,7 +110,7 @@ export const TEMPLATE_LABELS = {
 // always come from the Product master.
 function orderBlock(o, ctx, { withRate = true, pendingOnly = false } = {}) {
   return (o.lines || [])
-    .map((l, i) => ({ l, i, qty: pendingOnly ? Math.max(0, num(l.qty) - num(l.dispatchedQty)) : num(l.qty) }))
+    .map((l, i) => ({ l, i, qty: pendingOnly ? Math.max(0, lineBalance(l)) : num(l.qty) }))
     .filter((x) => x.qty > 0)
     .map(({ l, i, qty }) => `${i + 1}. *${ctx.lineName(l)}*${l.shade ? ` — ${l.shade}` : ""}\n    ${qtyText(qty)} ${l.unit || "Mtr"}${withRate && num(l.rate) ? ` @ ${formatCurrency(l.rate)}` : ""}`)
     .join("\n");
