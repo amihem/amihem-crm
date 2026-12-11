@@ -6,7 +6,7 @@ import { Download, FileText, Plus } from "lucide-react";
 import Modal from "../components/Modal.jsx";
 import { formatCurrency, downloadBlob } from "../utils/helpers";
 import { fmtDate, shortInv, todayIso } from "../utils/outstanding";
-import { buildPlanRows, planTotals, downloadPlanExcel, buildPlanPdf, markKey, entryText, entryTotal } from "../utils/paymentPlan";
+import { buildPlanRows, planTotals, downloadPlanExcel, buildPlanPdf, markKey, entryText, entryTotal, entryState } from "../utils/paymentPlan";
 
 const inr = (n) => `₹${formatCurrency(n)}`;
 const inp = "border border-line rounded-lg px-2 py-1.5 text-sm bg-white w-full outline-none focus:border-ink2";
@@ -92,7 +92,7 @@ function EntryModal({ type, entry, bills, takenKeys, onSave, onDelete, onClose }
   );
 }
 
-function EntryList({ title, tone, list, bills, onAdd, onEdit }) {
+function EntryList({ title, tone, list, bills, onAdd, onEdit, onToggle }) {
   const sumBill = list.reduce((s, e) => s + n0(e.billAmt), 0);
   const sumAcct = list.reduce((s, e) => s + n0(e.acctAmt), 0);
   return (
@@ -101,12 +101,20 @@ function EntryList({ title, tone, list, bills, onAdd, onEdit }) {
         <span className={`text-[11px] font-semibold uppercase tracking-wide ${tone}`}>{title}</span>
         <button onClick={onAdd} className="px-2.5 py-1 rounded-md border border-line text-[11px] font-semibold hover:bg-paper flex items-center gap-1"><Plus size={12} /> Add</button>
       </div>
-      {list.map((e) => (
-        <button key={e.id} onClick={() => onEdit(e)} className="text-left border border-line rounded-lg px-2.5 py-1.5 hover:bg-paper/60 flex items-start justify-between gap-2">
-          <span className="text-xs min-w-0">{entryText(e, bills) || "—"}</span>
-          <b className="text-xs whitespace-nowrap">{inr(entryTotal(e))}</b>
-        </button>
-      ))}
+      {list.map((e) => {
+        const st = onToggle ? entryState(e) : e.done ? "realised" : "";
+        return (
+          <div key={e.id} className={`border border-line rounded-lg flex items-stretch ${e.done ? "opacity-60" : ""}`}>
+            <button onClick={() => onEdit(e)} className="text-left px-2.5 py-1.5 hover:bg-paper/60 flex items-start justify-between gap-2 flex-1 min-w-0">
+              <span className="text-xs min-w-0">{entryText(e, bills) || "—"}{st && <span className="ml-1.5 text-[10px] font-semibold text-loom">✓ {st}{e.auto ? " (auto)" : ""}</span>}</span>
+              <b className="text-xs whitespace-nowrap">{inr(entryTotal(e))}</b>
+            </button>
+            {onToggle && n0(e.acctAmt) > 0 && (
+              <button onClick={() => onToggle(e)} title="On-account has no invoice to match — mark it once Ranjan has adjusted it" className="px-2 text-[10px] font-semibold border-l border-line hover:bg-paper shrink-0">{e.acctAdj ? "Un-adjust" : "Mark adjusted"}</button>
+            )}
+          </div>
+        );
+      })}
       {list.length > 0 && (
         <div className="text-[11px] text-muted flex justify-between"><span>Bill-wise {inr(sumBill)} + On a/c {inr(sumAcct)}</span><b className="text-ink">{inr(sumBill + sumAcct)}</b></div>
       )}
@@ -114,19 +122,26 @@ function EntryList({ title, tone, list, bills, onAdd, onEdit }) {
   );
 }
 
-function PlanRow({ r, days, onChange }) {
+function PlanRow({ r, days, asOn, onChange }) {
   const [remarks, setRemarks] = useState(r.remarks);
   const [modal, setModal] = useState(null); // { type: "recv"|"exp", entry? }
   const save = (patch) => onChange(r.key, r.name, patch);
   // writing entries retires the older single-amount fields
-  const saveLists = (recv, exp) => save({ recv, exp, marks: null, cleared: 0, expected: 0, clearedOn: "", expectedOn: "" });
-  const put = (type, e) => {
+  const clean = (list) => list.map(({ id, on, ref, keys, billAmt, acctAmt, base, rpt, baseAmt, adj }) => ({ id, on, ref, keys, billAmt, acctAmt, base, rpt, baseAmt, ...(adj !== undefined ? { adj } : {}) }));
+  const saveLists = (recv, exp) => save({ recv: clean(recv), exp: clean(exp), marks: null, cleared: 0, expected: 0, clearedOn: "", expectedOn: "" });
+  const put = (type, e0) => {
     const list = type === "recv" ? r.recv : r.exp;
+    // remember the report this entry was made against, so the next upload can tell what has been adjusted
+    const old = list.find((x) => x.id === e0.id) || {};
+    const base = { ...(old.base || {}) };
+    r.bills.forEach((b) => { if ((e0.keys || []).includes(markKey(b)) && base[markKey(b)] === undefined) base[markKey(b)] = b.outstanding; });
+    const e = { ...e0, base, rpt: old.rpt || asOn, baseAmt: old.baseAmt ?? r.amt, ...(old.adj !== undefined ? { adj: old.adj } : {}) };
     const next = list.some((x) => x.id === e.id) ? list.map((x) => (x.id === e.id ? e : x)) : [...list, e];
     next.sort((a, b) => (a.on || "9").localeCompare(b.on || "9"));
     type === "recv" ? saveLists(next, r.exp) : saveLists(r.recv, next);
     setModal(null);
   };
+  const toggleAdj = (e) => { const adj = !(e.acctAdj ?? false); saveLists(r.recv.map((x) => (x.id === e.id ? { ...x, adj } : x)), r.exp); };
   const del = (type, id) => { type === "recv" ? saveLists(r.recv.filter((x) => x.id !== id), r.exp) : saveLists(r.recv, r.exp.filter((x) => x.id !== id)); setModal(null); };
   const taken = (type) => new Set((type === "recv" ? r.recv : r.exp).flatMap((e) => e.keys || []));
   const Fig = ({ label, v, cls }) => (<div><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">{label}</div><div className={`text-sm font-bold ${cls}`}>{inr(v)}</div></div>);
@@ -139,11 +154,12 @@ function PlanRow({ r, days, onChange }) {
         </div>
         <div className="flex gap-4 text-right">
           <Fig label="Overdue" v={r.amt} cls="text-rust" />
-          <Fig label="Received" v={r.cleared} cls="text-loom" />
+          <Fig label="Received (not in report yet)" v={r.cleared} cls="text-loom" />
           <Fig label="Balance" v={r.balance} cls="" />
           <Fig label="Expected" v={r.expected} cls="text-thread" />
         </div>
       </div>
+      {r.adjustedAmt > 0 && <div className="text-[11px] text-loom">✓ {inr(r.adjustedAmt)} of your received cheques is already adjusted in the latest report and is not deducted again.</div>}
       {r.bills.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {r.bills.map((b) => (
@@ -154,7 +170,7 @@ function PlanRow({ r, days, onChange }) {
         </div>
       )}
       <div className="grid gap-3 md:grid-cols-2">
-        <EntryList title="Cheques received" tone="text-loom" list={r.recv} bills={r.bills} onAdd={() => setModal({ type: "recv" })} onEdit={(entry) => setModal({ type: "recv", entry })} />
+        <EntryList title="Cheques received" tone="text-loom" list={r.recv} bills={r.bills} onToggle={toggleAdj} onAdd={() => setModal({ type: "recv" })} onEdit={(entry) => setModal({ type: "recv", entry })} />
         <EntryList title="Payment expected" tone="text-thread" list={r.exp} bills={r.bills} onAdd={() => setModal({ type: "exp" })} onEdit={(entry) => setModal({ type: "exp", entry })} />
       </div>
       <label className="flex flex-col gap-0.5">
@@ -171,7 +187,7 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
   const [q, setQ] = useState("");
   const [st, setSt] = useState("all"); // all | pending | E | R
   const [busy, setBusy] = useState(false);
-  const rows = useMemo(() => buildPlanRows({ bills, days, plan }), [bills, days, plan]);
+  const rows = useMemo(() => buildPlanRows({ bills, days, plan, asOn }), [bills, days, plan, asOn]);
   const hasSt = (r, k) => (k === "pending" ? r.bills.some((b) => !b.st) : r.bills.some((b) => b.st === k));
   const shown = rows.filter((r) => (!q || r.name.toLowerCase().includes(q.toLowerCase())) && (st === "all" || hasSt(r, st)));
   const t = planTotals(rows);
@@ -190,10 +206,11 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
   );
   return (
     <div className="flex flex-col gap-3">
+      <div className="text-xs text-muted">Overdue as per <b className="text-ink">{company}</b> outstanding report as on <b className="text-ink">{fmtDate(asOn)}</b> — upload a new report and this tab recalculates by itself.</div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <Stat label={`Customers > ${days}d`} value={t.n} />
         <Stat label="Outstanding" value={inr(t.amt)} tone="text-rust" />
-        <Stat label="Received (bill + on a/c)" value={inr(t.cleared)} tone="text-loom" />
+        <Stat label="Received, not in report yet" value={inr(t.cleared)} tone="text-loom" />
         <Stat label="Expected (bill + on a/c)" value={inr(t.expected)} tone="text-thread" />
       </div>
       <div className="flex gap-2 flex-wrap items-center">
@@ -211,7 +228,7 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
       </div>
       <p className="text-xs text-muted">Add each cheque received (with its deposit date and cheque no.) and each expected payment — either bill-to-bill (tap the invoices) or on account (type the amount), or both in one entry. Bill-wise and on-account amounts are added together in the totals. Saved automatically. Bills under claim / difference are not included. Excel has the party-wise plan, an invoice-wise sheet and a cheque-by-cheque sheet; exports are as on {fmtDate(asOn)}.</p>
       {!shown.length && <div className="bg-white border border-line rounded-xl p-8 text-center text-sm text-muted">{rows.length ? "No customer matches the search." : `No customer has outstanding beyond ${days} days.`}</div>}
-      {shown.map((r) => <PlanRow key={r.key + r.updatedAt} r={r} days={days} onChange={onChange} />)}
+      {shown.map((r) => <PlanRow key={r.key + r.updatedAt} r={r} days={days} asOn={asOn} onChange={onChange} />)}
     </div>
   );
 }
