@@ -36,6 +36,7 @@ export const entryTotal = (e) => num(e.billAmt) + num(e.acctAmt);
 
 const short = (billNo) => String(billNo || "").replace(/^[A-Za-z]+\/(?:[A-Za-z]+\/)?/, "").replace(/-\d{2}$/, "");
 // one line per entry: "24-Nov-2026 Chq 123456 · inv 1413,1414 · bill ₹50,000 + on a/c ₹10,000"
+export const entryState = (e) => (e.done ? "adjusted" : e.billRefl > 0 || e.acctAdj ? "part adjusted" : "");
 export function entryText(e, bills = []) {
   const byKey = new Map(bills.map((b) => [markKey(b), b.billNo]));
   const inv = (e.keys || []).map((k) => short(byKey.get(k) || k.split("|")[0])).join(",");
@@ -43,31 +44,67 @@ export function entryText(e, bills = []) {
   return parts.filter(Boolean).join(" · ");
 }
 
-function makeRow(key, name, old, net, p) {
+// Every entry remembers what the report looked like when it was recorded:
+//   e.base[key]  = invoice outstanding then, e.baseAmt = customer's overdue then, e.rpt = report date then.
+// A newer Ranjan upload is compared against that, so payments the mill has already adjusted drop out by themselves.
+function makeRow(key, name, old, net, p, asOn) {
   const amt = old.reduce((s, b) => s + b.outstanding, 0);
   const { recv, exp } = entriesOf(p);
-  const rKeys = new Set(recv.flatMap((e) => e.keys || []));
-  const eKeys = new Set(exp.flatMap((e) => e.keys || []));
+  const cur = new Map(old.map((b) => [markKey(b), b.outstanding]));
+
+  // received: how much of each cheque is already inside the latest report
+  const recvX = recv.map((e) => {
+    const keys = e.keys || [];
+    let refl = 0;
+    if (keys.length) {
+      refl = e.base ? keys.reduce((s, k) => s + Math.max(0, num(e.base[k]) - (cur.get(k) || 0)), 0) : keys.every((k) => !cur.has(k)) ? num(e.billAmt) : 0;
+      refl = Math.min(refl, num(e.billAmt));
+    }
+    return { ...e, billRefl: refl, billPend: Math.max(0, num(e.billAmt) - refl), acctAdj: false };
+  });
+  // on-account has no invoice to watch: adjusted when you say so, or when the overdue fell by more than the invoice-wise payments explain
+  let pool = 0;
+  const acct = recvX.filter((e) => num(e.acctAmt) > 0 && e.adj === undefined && e.baseAmt != null && e.rpt && asOn && asOn > e.rpt).sort((a, b) => (a.on || "").localeCompare(b.on || ""));
+  if (acct.length) pool = Math.max(0, num(acct[0].baseAmt) - amt - recvX.reduce((s, e) => s + e.billRefl, 0));
+  recvX.forEach((e) => {
+    if (num(e.acctAmt) <= 0) return;
+    if (e.adj === true) e.acctAdj = true;
+    else if (e.adj === undefined && acct.includes(e) && pool >= num(e.acctAmt) * 0.98) { e.acctAdj = true; pool -= num(e.acctAmt); e.auto = true; }
+  });
+  recvX.forEach((e) => {
+    const acctPend = e.acctAdj ? 0 : num(e.acctAmt);
+    e.pend = e.billPend + acctPend;
+    e.done = e.pend <= 0.5; // fully inside the report already
+  });
+
+  // expected: bill-wise part can never exceed what is still outstanding on those invoices
+  const expX = exp.map((e) => {
+    const keys = e.keys || [];
+    const left = keys.reduce((s, k) => s + (cur.get(k) || 0), 0);
+    const bill = keys.length ? Math.min(num(e.billAmt), left) : num(e.billAmt);
+    return { ...e, billNow: bill, done: keys.length > 0 && bill <= 0.5 && num(e.acctAmt) <= 0 };
+  });
+
+  const rKeys = new Set(recvX.filter((e) => !e.done).flatMap((e) => e.keys || []));
+  const eKeys = new Set(expX.filter((e) => !e.done).flatMap((e) => e.keys || []));
   const bills = old.map((b) => ({ ...b, st: rKeys.has(markKey(b)) ? "R" : eKeys.has(markKey(b)) ? "E" : "" }));
-  const live = new Set(old.map(markKey));
-  const recvBill = tot(recv, "billAmt");
-  const recvAcct = tot(recv, "acctAmt");
-  const expBill = tot(exp, "billAmt");
-  const expAcct = tot(exp, "acctAmt");
-  const cleared = recvBill + recvAcct;
-  // balance: bill-wise cheques whose invoices have already dropped out of the report no longer reduce it
-  const counted = recv.reduce((s, e) => s + (e.keys?.length && !e.keys.some((k) => live.has(k)) ? 0 : entryTotal(e)), 0);
+  const recvBill = recvX.reduce((s, e) => s + e.billPend, 0);
+  const recvAcct = recvX.reduce((s, e) => s + (e.acctAdj ? 0 : num(e.acctAmt)), 0);
+  const expBill = expX.reduce((s, e) => s + e.billNow, 0);
+  const expAcct = tot(expX, "acctAmt");
+  const cleared = recvBill + recvAcct; // received but not yet visible in the report
+  const adjustedAmt = recvX.reduce((s, e) => s + entryTotal(e) - e.pend, 0);
   const last = (list) => list.map((e) => e.on).filter(Boolean).sort().pop() || "";
   return {
-    key, name, bills, n: old.length, oldest: old[0]?.days || 0, amt, net, recv, exp,
-    recvBill, recvAcct, cleared, clearedOn: last(recv),
+    key, name, bills, n: old.length, oldest: old[0]?.days || 0, amt, net, recv: recvX, exp: expX,
+    recvBill, recvAcct, cleared, adjustedAmt, clearedOn: last(recv),
     expBill, expAcct, expected: expBill + expAcct, expectedOn: last(exp),
-    balance: Math.max(0, amt - counted), remarks: p.remarks || "", updatedAt: p.updatedAt || "",
+    balance: Math.max(0, amt - cleared), remarks: p.remarks || "", updatedAt: p.updatedAt || "",
   };
 }
 
 // bills: [{party, billNo, date, days, outstanding}]; days: threshold; plan: settings.payPlan
-export function buildPlanRows({ bills, days, plan = {} }) {
+export function buildPlanRows({ bills, days, plan = {}, asOn = "" }) {
   const seen = new Set();
   const rows = [];
   const hasData = (p) => p.remarks || p.cleared || p.expected || p.recv?.length || p.exp?.length || Object.keys(p.marks || {}).length;
@@ -76,13 +113,14 @@ export function buildPlanRows({ bills, days, plan = {} }) {
     const p = plan[g.key] || {};
     if (!old.length && !hasData(p)) return;
     seen.add(g.key);
-    rows.push(makeRow(g.key, g.name, old, g.total, p));
+    rows.push(makeRow(g.key, g.name, old, g.total, p, asOn));
   });
   // customers with saved plan details who are no longer beyond the limit (paid / cleared since the last upload)
   Object.entries(plan).forEach(([key, p]) => {
-    if (!seen.has(key) && p.name && hasData(p)) rows.push(makeRow(key, p.name, [], 0, p));
+    if (!seen.has(key) && p.name && hasData(p)) rows.push(makeRow(key, p.name, [], 0, p, asOn));
   });
-  return rows.sort((a, b) => b.amt - a.amt || a.name.localeCompare(b.name));
+  // customers fully cleared in the latest report with nothing pending drop off the plan by themselves
+  return rows.filter((r) => r.amt > 0 || r.cleared > 0 || r.expected > 0 || r.remarks).sort((a, b) => b.amt - a.amt || a.name.localeCompare(b.name));
 }
 
 export const planTotals = (rows) => {
@@ -91,8 +129,8 @@ export const planTotals = (rows) => {
 };
 
 const details = (r) => {
-  const a = r.recv.map((e) => `Rcvd: ${entryText(e, r.bills)}`);
-  const b = r.exp.map((e) => `Exp: ${entryText(e, r.bills)}`);
+  const a = r.recv.map((e) => `Rcvd${e.done ? " (adjusted in report)" : ""}: ${entryText(e, r.bills)}`);
+  const b = r.exp.filter((e) => !e.done).map((e) => `Exp: ${entryText(e, r.bills)}`);
   return [...a, ...b, r.remarks].filter(Boolean).join("\n");
 };
 
@@ -131,12 +169,12 @@ export function downloadPlanExcel({ rows, days }, filename) {
   bs["!cols"] = [34, 16, 12, 8, 14, 12].map((w) => ({ wch: w }));
 
   // one line per cheque / expectation, with its date
-  const chead = ["Customer", "Type", "Date", "Cheque No / Ref", "Invoices", "Bill-wise", "On Account", "Total"];
+  const chead = ["Customer", "Type", "Date", "Cheque No / Ref", "Invoices", "Bill-wise", "On Account", "Total", "Report status"];
   const crows = [];
   rows.forEach((r) => {
     [["Received", r.recv], ["Expected", r.exp]].forEach(([type, list]) => list.forEach((e) => {
       const byKey = new Map(r.bills.map((b) => [markKey(b), b.billNo]));
-      crows.push([r.name, type, toDate(e.on), e.ref || "", (e.keys || []).map((k) => short(byKey.get(k) || k.split("|")[0])).join(", "), num(e.billAmt) || "", num(e.acctAmt) || "", entryTotal(e)]);
+      crows.push([r.name, type, toDate(e.on), e.ref || "", (e.keys || []).map((k) => short(byKey.get(k) || k.split("|")[0])).join(", "), num(e.billAmt) || "", num(e.acctAmt) || "", entryTotal(e), type === "Received" ? (e.done ? "Adjusted in report" : e.billRefl > 0 || e.acctAdj ? "Part adjusted" : "Not yet adjusted") : e.done ? "Realised" : "Open"]);
     }));
   });
   const cs = XLSX.utils.aoa_to_sheet([chead, ...crows], { cellDates: true });
@@ -144,8 +182,8 @@ export function downloadPlanExcel({ rows, days }, filename) {
     if (cs[`C${r}`]?.t === "d") cs[`C${r}`].z = "dd-mmm-yyyy";
     ["F", "G", "H"].forEach((c) => { if (cs[`${c}${r}`]?.t === "n") cs[`${c}${r}`].z = "#,##0"; });
   }
-  if (crows.length) cs["!autofilter"] = { ref: `A1:H${crows.length + 1}` };
-  cs["!cols"] = [34, 10, 12, 18, 24, 14, 14, 14].map((w) => ({ wch: w }));
+  if (crows.length) cs["!autofilter"] = { ref: `A1:I${crows.length + 1}` };
+  cs["!cols"] = [34, 10, 12, 18, 24, 14, 14, 14, 18].map((w) => ({ wch: w }));
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Payment Plan");
