@@ -60,6 +60,9 @@ function makeRow(key, name, old, net, p, asOn) {
       refl = e.base ? keys.reduce((s, k) => s + Math.max(0, num(e.base[k]) - (cur.get(k) || 0)), 0) : keys.every((k) => !cur.has(k)) ? num(e.billAmt) : 0;
       refl = Math.min(refl, num(e.billAmt));
     }
+    // your own call wins over the automatic check: adj true = already in the report, false = not yet
+    if (e.adj === true) refl = num(e.billAmt);
+    if (e.adj === false) refl = 0;
     return { ...e, billRefl: refl, billPend: Math.max(0, num(e.billAmt) - refl), acctAdj: false };
   });
   // on-account has no invoice to watch: adjusted when you say so, or when the overdue fell by more than the invoice-wise payments explain
