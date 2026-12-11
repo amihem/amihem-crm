@@ -313,6 +313,12 @@ function OutstandingSource({ source, sourceBar, onUpdate }) {
     const all = settings.payPlan || {};
     updateSettings({ ...settings, payPlan: { ...all, [key]: { ...(all[key] || {}), name, ...patch, updatedAt: todayIso() } } });
   };
+  // several customers in one write (a bulk action would otherwise overwrite itself through stale settings)
+  const setPlanMany = (list) => {
+    const all = { ...(settings.payPlan || {}) };
+    list.forEach(({ key, name, patch }) => { all[key] = { ...(all[key] || {}), name, ...patch, updatedAt: todayIso() }; });
+    updateSettings({ ...settings, payPlan: all });
+  };
   const diffsOfParty = (key) => (settings.diffs || []).filter((d) => partyKey(d.party) === key);
 
   const lockMsg = () => showToast("Back-dated view is for viewing only — set the date back to the report date to send statements.", "info");
@@ -510,7 +516,7 @@ function OutstandingSource({ source, sourceBar, onUpdate }) {
         <CollectionsTab groups={groupParties(snapRaw.bills)} coll={coll} updateColl={updateColl} company={company} showToast={showToast} />
       )}
       {tab === "differences" && <DifferencesTab items={snapD.diffs || []} totals={diffTotals} bills={snap.bills} asOn={snap.asOn} onAdd={() => setDiffModal({})} onReport={() => setReportOpen(true)} onEdit={(d) => setDiffModal({ item: d })} onToggle={toggleDiff} onDelete={(d) => { if (window.confirm(`Delete this ${d.type} entry for ${d.party}?`)) delDiff(d.id); }} />}
-      {tab === "plan" && <PaymentPlanTab bills={snapD.bills} asOn={snap.asOn} company={company} days={settings.planDays || 120} onDays={(n) => updateSettings({ ...settings, planDays: n })} plan={settings.payPlan || {}} onChange={setPlan} showToast={showToast} />}
+      {tab === "plan" && <PaymentPlanTab bills={snapD.bills} asOn={snap.asOn} company={company} days={settings.planDays || 120} onDays={(n) => updateSettings({ ...settings, planDays: n })} plan={settings.payPlan || {}} onChange={setPlan} onChangeMany={setPlanMany} showToast={showToast} />}
       {tab === "insights" && <InsightsTab snap={snapF} history={snapRaw.history || []} settings={settings} coll={coll} claims={(snapD.diffs || []).filter((d) => d.status !== "closed")} source={source} />}
       {tab === "movement" && <MovementTab snap={snapRaw} company={company} filterNote={fNote} onOpen={setDetailKey} />}
       {tab === "tracker" && (

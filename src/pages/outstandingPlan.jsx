@@ -109,8 +109,8 @@ function EntryList({ title, tone, list, bills, onAdd, onEdit, onToggle }) {
               <span className="text-xs min-w-0">{entryText(e, bills) || "—"}{st && <span className="ml-1.5 text-[10px] font-semibold text-loom">✓ {st}{e.auto ? " (auto)" : ""}</span>}</span>
               <b className="text-xs whitespace-nowrap">{inr(entryTotal(e))}</b>
             </button>
-            {onToggle && n0(e.acctAmt) > 0 && (
-              <button onClick={() => onToggle(e)} title="On-account has no invoice to match — mark it once Ranjan has adjusted it" className="px-2 text-[10px] font-semibold border-l border-line hover:bg-paper shrink-0">{e.acctAdj ? "Un-adjust" : "Mark adjusted"}</button>
+            {onToggle && (
+              <button onClick={() => onToggle(e)} title="Mark it once Ranjan has adjusted this payment in the report" className="px-2 text-[10px] font-semibold border-l border-line hover:bg-paper shrink-0">{e.done ? "Un-adjust" : "Mark adjusted"}</button>
             )}
           </div>
         );
@@ -141,7 +141,7 @@ function PlanRow({ r, days, asOn, onChange }) {
     type === "recv" ? saveLists(next, r.exp) : saveLists(r.recv, next);
     setModal(null);
   };
-  const toggleAdj = (e) => { const adj = !(e.acctAdj ?? false); saveLists(r.recv.map((x) => (x.id === e.id ? { ...x, adj } : x)), r.exp); };
+  const toggleAdj = (e) => { const adj = !e.done; saveLists(r.recv.map((x) => (x.id === e.id ? { ...x, adj } : x)), r.exp); };
   const del = (type, id) => { type === "recv" ? saveLists(r.recv.filter((x) => x.id !== id), r.exp) : saveLists(r.recv, r.exp.filter((x) => x.id !== id)); setModal(null); };
   const taken = (type) => new Set((type === "recv" ? r.recv : r.exp).flatMap((e) => e.keys || []));
   const Fig = ({ label, v, cls }) => (<div><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">{label}</div><div className={`text-sm font-bold ${cls}`}>{inr(v)}</div></div>);
@@ -182,7 +182,7 @@ function PlanRow({ r, days, asOn, onChange }) {
   );
 }
 
-export default function PaymentPlanTab({ bills, asOn, company, days, onDays, plan, onChange, showToast }) {
+export default function PaymentPlanTab({ bills, asOn, company, days, onDays, plan, onChange, onChangeMany, showToast }) {
   const [limit, setLimit] = useState(String(days));
   const [q, setQ] = useState("");
   const [st, setSt] = useState("all"); // all | pending | E | R
@@ -191,6 +191,16 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
   const hasSt = (r, k) => (k === "pending" ? r.bills.some((b) => !b.st) : r.bills.some((b) => b.st === k));
   const shown = rows.filter((r) => (!q || r.name.toLowerCase().includes(q.toLowerCase())) && (st === "all" || hasSt(r, st)));
   const t = planTotals(rows);
+  // one tap after loading a new Ranjan report: every cheque deposited up to the report date is treated as already adjusted in it
+  const adjustToReport = () => {
+    const strip = ({ id, on, ref, keys, billAmt, acctAmt, base, rpt, baseAmt, adj }) => ({ id, on, ref, keys, billAmt, acctAmt, base, rpt, baseAmt, ...(adj !== undefined ? { adj } : {}) });
+    const todo = rows.map((r) => ({ r, n: r.recv.filter((e) => !e.done && (!e.on || e.on <= asOn)).length })).filter((x) => x.n);
+    const count = todo.reduce((s, x) => s + x.n, 0);
+    if (!count) { showToast("No pending cheques up to the report date.", "info"); return; }
+    if (!window.confirm(`Treat ${count} received cheque${count > 1 ? "s" : ""} (deposited on or before ${fmtDate(asOn)}) as already adjusted in this report? You can undo any single entry with “Un-adjust”.`)) return;
+    onChangeMany(todo.map(({ r }) => ({ key: r.key, name: r.name, patch: { recv: r.recv.map((e) => strip(!e.done && (!e.on || e.on <= asOn) ? { ...e, adj: true } : e)), exp: r.exp.map(strip), marks: null, cleared: 0, expected: 0, clearedOn: "", expectedOn: "" } })));
+    showToast(`${count} cheque${count > 1 ? "s" : ""} marked as adjusted in the ${fmtDate(asOn)} report.`);
+  };
   const commitDays = () => { const v = Math.max(1, Math.round(Number(limit) || 120)); setLimit(String(v)); if (v !== days) onDays(v); };
   const pdf = async () => {
     setBusy(true);
@@ -207,6 +217,10 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
   return (
     <div className="flex flex-col gap-3">
       <div className="text-xs text-muted">Overdue as per <b className="text-ink">{company}</b> outstanding report as on <b className="text-ink">{fmtDate(asOn)}</b> — upload a new report and this tab recalculates by itself.</div>
+      <div className="flex items-center gap-2 flex-wrap">
+        <button onClick={adjustToReport} className="px-3 py-2 rounded-lg text-xs font-semibold border border-line bg-white hover:bg-paper">Adjust received to {fmtDate(asOn)} report</button>
+        <span className="text-[11px] text-muted">Use after uploading a new report: cheques already in it stop being deducted.</span>
+      </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <Stat label={`Customers > ${days}d`} value={t.n} />
         <Stat label="Outstanding" value={inr(t.amt)} tone="text-rust" />
