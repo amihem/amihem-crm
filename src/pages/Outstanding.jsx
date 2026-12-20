@@ -984,12 +984,14 @@ function SendModal({ queue, onSent, onClose }) {
 
 const DIFF_TONE = { "Garments Claim": "bg-rust/10 text-rust", "Rate Diff": "bg-thread/10 text-thread", "Other Difference": "bg-ink/10 text-ink2" };
 
-function ClaimReportModal({ items, bills, asOn, company, defaultTo, onClose, showToast }) {
+function ClaimReportModal({ items, bills, asOn: reportDate, company, defaultTo, onClose, showToast }) {
   const [to, setTo] = useState(defaultTo);
   const [signatory, setSignatory] = useState("");
   const [includeClosed, setIncludeClosed] = useState(false);
   const [layout, setLayout] = useState("table"); // PDF + Excel: "table" = claim table only, "letter" = official claim letter
   const [busy, setBusy] = useState(false);
+  // the letter carries its own date (today by default), not the outstanding report's "as on" date
+  const [asOn, setAsOn] = useState(todayIso());
   const ref = `CLM/${asOn.replace(/-/g, "")}`;
 
   // customers (parties) that have claims — tick the ones this letter should go for
@@ -1049,6 +1051,11 @@ function ClaimReportModal({ items, bills, asOn, company, defaultTo, onClose, sho
             ))}
             {!parties.length && <div className="px-3 py-4 text-sm text-muted text-center">No claims marked yet.</div>}
           </div>
+        </div>
+        <div>
+          <label className={lbl}>Letter date</label>
+          <input type="date" value={asOn} onChange={(e) => setAsOn(e.target.value || todayIso())} className="mt-1 border border-line rounded-lg px-3 py-2 text-sm bg-white outline-none focus:border-ink2" />
+          {reportDate && reportDate !== asOn && <span className="ml-2 text-[11px] text-muted">outstanding report is as on {fmtDate(reportDate)}</span>}
         </div>
         <div>
           <label className={lbl}>Format (same for PDF and Excel)</label>
