@@ -988,19 +988,35 @@ function ClaimReportModal({ items, bills, asOn, company, defaultTo, onClose, sho
   const [to, setTo] = useState(defaultTo);
   const [signatory, setSignatory] = useState("");
   const [includeClosed, setIncludeClosed] = useState(false);
-  const [layout, setLayout] = useState("table"); // PDF: "table" = claim table only, "letter" = official claim letter
+  const [layout, setLayout] = useState("table"); // PDF + Excel: "table" = claim table only, "letter" = official claim letter
   const [busy, setBusy] = useState(false);
   const ref = `CLM/${asOn.replace(/-/g, "")}`;
-  const nOpen = items.filter((d) => d.status !== "closed").length;
+
+  // customers (parties) that have claims — tick the ones this letter should go for
+  const parties = useMemo(() => {
+    const m = new Map();
+    items.filter((d) => includeClosed || d.status !== "closed").forEach((d) => {
+      const x = m.get(d.party) || { party: d.party, n: 0, amt: 0 };
+      x.n++; x.amt += d.status === "closed" ? 0 : Number(d.amount) || 0;
+      m.set(d.party, x);
+    });
+    return [...m.values()].sort((a, b) => a.party.localeCompare(b.party));
+  }, [items, includeClosed]);
+  const [unsel, setUnsel] = useState(() => new Set()); // everything is selected by default
+  const picked = items.filter((d) => !unsel.has(d.party));
+  const nOpen = picked.filter((d) => d.status !== "closed").length;
+  const pickedAmt = picked.filter((d) => d.status !== "closed").reduce((t, d) => t + (Number(d.amount) || 0), 0);
+  const nParties = parties.filter((p) => !unsel.has(p.party)).length;
+  const toggleParty = (name) => setUnsel((u) => { const x = new Set(u); x.has(name) ? x.delete(name) : x.add(name); return x; });
   const make = async (kind) => {
     setBusy(true);
     try {
       if (kind === "xlsx") {
-        const { downloadClaimExcel } = await import("../utils/claimReportXlsx");
-        downloadClaimExcel({ items, bills, includeClosed }, `Claims_Differences_${asOn}.xlsx`);
+        const { downloadClaimStatementExcel } = await import("../utils/claimReportXlsx");
+        downloadClaimStatementExcel({ layout, company, to, ref, asOn, items: picked, bills, signatory: signatory.trim(), includeClosed }, `Claims_Differences_Statement_${asOn}.xlsx`);
       } else {
         const { buildClaimReportPdf } = await import("../utils/claimReportPdf");
-        const blob = await buildClaimReportPdf({ layout, company, to, ref, asOn, items, bills, signatory: signatory.trim(), includeClosed });
+        const blob = await buildClaimReportPdf({ layout, company, to, ref, asOn, items: picked, bills, signatory: signatory.trim(), includeClosed });
         downloadBlob(`Claims_Differences_Statement_${asOn}.pdf`, blob);
       }
       onClose();
@@ -1016,7 +1032,26 @@ function ClaimReportModal({ items, bills, asOn, company, defaultTo, onClose, sho
     <Modal open onClose={onClose} title="Report for Mill — claims & differences (Excel / PDF)">
       <div className="flex flex-col gap-4">
         <div>
-          <label className={lbl}>PDF format</label>
+          <div className="flex items-center justify-between gap-2">
+            <label className={lbl}>Customers — tick to include ({nParties} of {parties.length})</label>
+            <span className="flex gap-2 text-[11px] font-semibold">
+              <button onClick={() => setUnsel(new Set())} className="text-ink2 hover:underline">All</button>
+              <button onClick={() => setUnsel(new Set(parties.map((p) => p.party)))} className="text-ink2 hover:underline">None</button>
+            </span>
+          </div>
+          <div className="mt-1 border border-line rounded-lg max-h-[30vh] overflow-auto divide-y divide-line">
+            {parties.map((p) => (
+              <label key={p.party} className="flex items-center gap-2.5 px-3 py-2 text-sm cursor-pointer hover:bg-paper/60">
+                <input type="checkbox" checked={!unsel.has(p.party)} onChange={() => toggleParty(p.party)} />
+                <span className="min-w-0 flex-1 truncate font-medium">{p.party}</span>
+                <span className="text-xs text-muted whitespace-nowrap">{p.n} item{p.n === 1 ? "" : "s"} · <b className="text-ink">{inr(p.amt)}</b></span>
+              </label>
+            ))}
+            {!parties.length && <div className="px-3 py-4 text-sm text-muted text-center">No claims marked yet.</div>}
+          </div>
+        </div>
+        <div>
+          <label className={lbl}>Format (same for PDF and Excel)</label>
           <div className="flex gap-2 mt-1">
             {[["table", "Claim table only"], ["letter", "Official claim letter"]].map(([k, t]) => (
               <button key={k} onClick={() => setLayout(k)} className={`flex-1 px-3 py-2 rounded-lg text-sm font-semibold border ${layout === k ? "bg-ink text-white border-ink" : "border-line hover:bg-paper"}`}>{t}</button>
@@ -1036,7 +1071,7 @@ function ClaimReportModal({ items, bills, asOn, company, defaultTo, onClose, sho
           </>
         )}
         <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={includeClosed} onChange={(e) => setIncludeClosed(e.target.checked)} /> Also list closed / settled items for reference</label>
-        <p className="text-xs text-muted">{nOpen} open item{nOpen === 1 ? "" : "s"}. PDF “Claim table only”: heading + one table with total. “Official claim letter”: ref, to, subject, table, summary, action requested, signature. Excel: “Claims Detail” (filter + total) and “Summary” sheets.</p>
+        <p className="text-xs text-muted">{nOpen} open item{nOpen === 1 ? "" : "s"} · {inr(pickedAmt)} for {nParties} customer{nParties === 1 ? "" : "s"}. “Claim table only”: heading + one table with total. “Official claim letter”: ref, to, subject, table, summary by type, action requested, signature. PDF and Excel come out in the same layout.</p>
         <div className="flex gap-2 justify-end">
           <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm font-semibold border border-line hover:bg-paper">Cancel</button>
           <button onClick={() => make("xlsx")} disabled={busy || !nOpen} className="px-4 py-2 rounded-lg text-sm font-semibold border border-ink text-ink hover:bg-paper disabled:opacity-40">{busy ? "Preparing…" : "Download Excel"}</button>
