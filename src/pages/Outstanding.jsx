@@ -28,7 +28,7 @@ import {
 } from "../utils/statementImage";
 import {
   BUCKETS, bucketOf, fmtDate, groupParties, overdueAmount, matchParty, resolvePhone,
-  buildStatementMessage, parseOutstandingFile, diffDays, exportExcel,
+  buildStatementMessage, DEFAULT_RANJAN_NOTICE, parseOutstandingFile, diffDays, exportExcel,
   loadSnapshot, saveSnapshot, loadLinks, saveLinks, loadSent, saveSent,
   loadSettings, saveSettings, DEFAULT_FOOTER, compactINR, summaryMessage, SOURCES, companyFor, loadCollections, saveCollections,
   billKey, subGroup, nextHistory, fifoSnapshot, riskOf,
@@ -358,7 +358,7 @@ function OutstandingSource({ source, sourceBar, onUpdate }) {
       pdf = await ledgerPdfBlob(pages, RANJAN_LOGO);
       png = await canvasToBlob(await ledgerPageCanvas(pages[0], RANJAN_LOGO, 2.2, pages.length === 1));
     } else {
-      const card = renderStatementCanvas(r.g, snap.asOn, { creditDays: settings.creditDays, footer: settings.footer, company, payment: settings.paymentDetails });
+      const card = renderStatementCanvas(r.g, snap.asOn, { creditDays: settings.creditDays, footer: settings.footer, company, payment: settings.paymentDetails, notice: settings.noticeOn ? settings.notice : "" });
       [pdf, png] = await Promise.all([canvasToPdfBlob(card), canvasToBlob(card)]);
     }
     const name = (ext) => statementFileName(r.g, ext).replace("Statement_", source === "ranjan" ? "Outstanding_" : "Statement_");
@@ -424,7 +424,7 @@ function OutstandingSource({ source, sourceBar, onUpdate }) {
     }
     setQueue(withPhone.map((r) => ({
       key: r.g.key, name: r.g.name, phone: r.phone,
-      message: buildStatementMessage(r.g, snap.asOn, { creditDays: settings.creditDays, footer: settings.footer, company, payment: settings.paymentDetails, partial: r.partial, ...opts }),
+      message: buildStatementMessage(r.g, snap.asOn, { creditDays: settings.creditDays, footer: settings.footer, company, payment: settings.paymentDetails, notice: settings.noticeOn ? settings.notice : "", partial: r.partial, ...opts }),
     })));
   };
 
@@ -803,7 +803,7 @@ function StatementModal({ company, source, row, snap, settings, onClose, showToa
     let dead = false;
     (async () => {
       try {
-        const card = renderStatementCanvas(g, snap.asOn, { creditDays: settings.creditDays, footer: settings.footer, company, payment: settings.paymentDetails });
+        const card = renderStatementCanvas(g, snap.asOn, { creditDays: settings.creditDays, footer: settings.footer, company, payment: settings.paymentDetails, notice: settings.noticeOn ? settings.notice : "" });
         const logo = ranjan ? RANJAN_LOGO : null;
         const pages = buildLedgerPages(g, snap, { format: ranjan ? "ranjan" : "generic", company, logo: !!logo });
         const [cardPng, cardPdf, ledPdf, ledCanvas] = await Promise.all([
@@ -818,7 +818,7 @@ function StatementModal({ company, source, row, snap, settings, onClose, showToa
       }
     })();
     return () => { dead = true; urls.forEach((u) => URL.revokeObjectURL(u)); };
-  }, [g, snap, settings.creditDays, settings.footer, settings.paymentDetails, company, ranjan]);
+  }, [g, snap, settings.creditDays, settings.footer, settings.paymentDetails, settings.notice, settings.noticeOn, company, ranjan]);
 
   const cur = files?.[fmt];
   const caption = statementCaption(g, snap.asOn, company, row.partial);
@@ -1291,7 +1291,9 @@ function SettingsModal({ open, settings, onSave, onClose }) {
   const [footer, setFooter] = useState(settings.footer);
   const [pay, setPay] = useState(settings.paymentDetails || "");
   const [fifo, setFifo] = useState(settings.fifoAdvance !== false);
-  useEffect(() => { if (open) { setCreditDays(settings.creditDays); setFooter(settings.footer); setPay(settings.paymentDetails || ""); setFifo(settings.fifoAdvance !== false); } }, [open, settings]);
+  const [notice, setNotice] = useState(settings.notice || "");
+  const [noticeOn, setNoticeOn] = useState(!!settings.noticeOn);
+  useEffect(() => { if (open) { setCreditDays(settings.creditDays); setFooter(settings.footer); setPay(settings.paymentDetails || ""); setFifo(settings.fifoAdvance !== false); setNotice(settings.notice || ""); setNoticeOn(!!settings.noticeOn); } }, [open, settings]);
   return (
     <Modal open={open} onClose={onClose} title="Outstanding settings">
       <div className="flex flex-col gap-4">
@@ -1315,9 +1317,18 @@ function SettingsModal({ open, settings, onSave, onClose }) {
           <textarea value={pay} onChange={(e) => setPay(e.target.value)} rows={3} placeholder={"Bank, A/c no., IFSC\nUPI id"}
             className="mt-1 border border-line rounded-lg px-3 py-2 text-sm bg-white w-full outline-none focus:border-ink2" />
         </div>
+        <div>
+          <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+            <input type="checkbox" className="w-4 h-4 mt-0.5" checked={noticeOn} onChange={(e) => setNoticeOn(e.target.checked)} />
+            <span><b>Send the supplier's payment-policy notice with every reminder / statement</b><br /><span className="text-xs text-muted">Added to the WhatsApp text and to the statement image / PDF for every customer.</span></span>
+          </label>
+          <textarea value={notice} onChange={(e) => setNotice(e.target.value)} rows={7} placeholder="Notice text (*bold* and _italic_ work in WhatsApp)"
+            className="mt-2 border border-line rounded-lg px-3 py-2 text-sm bg-white w-full outline-none focus:border-ink2" />
+          <button onClick={() => setNotice(DEFAULT_RANJAN_NOTICE)} className="text-xs text-ink2 font-semibold mt-1 hover:underline">Reset to Ranjan Fabrics notice</button>
+        </div>
         <div className="flex gap-2 justify-end">
           <button onClick={onClose} className="px-4 py-2 rounded-lg text-sm font-semibold border border-line hover:bg-paper">Cancel</button>
-          <button onClick={() => onSave({ creditDays: Math.max(0, Number(creditDays) || 0), footer, paymentDetails: pay, fifoAdvance: fifo })} className="bg-ink text-white px-4 py-2 rounded-lg text-sm font-semibold">Save</button>
+          <button onClick={() => onSave({ creditDays: Math.max(0, Number(creditDays) || 0), footer, paymentDetails: pay, fifoAdvance: fifo, notice, noticeOn })} className="bg-ink text-white px-4 py-2 rounded-lg text-sm font-semibold">Save</button>
         </div>
       </div>
     </Modal>
