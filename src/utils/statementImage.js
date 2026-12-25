@@ -64,8 +64,8 @@ export function renderStatementCanvas(group, asOn, { creditDays = 60, footer = "
   const words = group.total > 0 ? inWords(group.total) : "";
   // notice box: first line is the heading, the rest is wrapped body text (WhatsApp *bold* / _italic_ marks dropped)
   const nParas = String(notice || "").replace(/[*_]/g, "").split("\n");
-  const nHead = nParas[0] || "";
-  const nLines = notice ? wrap(m, nParas.slice(1).join("\n").replace(/^\n+/, ""), W - 96 - 56, 20) : [];
+  const nHead = (nParas[0] || "").replace(/^[^A-Za-z0-9]+/, ""); // emoji do not draw reliably on the card
+  const nLines = notice ? wrap(m, nParas.slice(1).filter(Boolean).join("\n"), W - 96 - 56, 20) : [];
   const noticeH = notice ? 74 + nLines.length * 28 : 0;
 
   const ROW = 76;
