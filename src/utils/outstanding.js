@@ -85,7 +85,21 @@ export const saveLinks = (l, source) => write(kk(K_LINKS, source), l);
 export const loadSent = (source) => read(kk(K_SENT, source), {});
 export const saveSent = (s, source) => write(kk(K_SENT, source), s);
 export const DEFAULT_FOOTER = "Kindly arrange the payment at the earliest. Please ignore if already paid.";
-export const loadSettings = (source) => ({ creditDays: 60, footer: DEFAULT_FOOTER, paymentDetails: "", fifoAdvance: true, ...read(kk(K_SET, source), {}) });
+// Supplier's strict payment policy — sent to every customer with the reminder / statement (WhatsApp text and image card).
+// Written for the customer; *bold* is WhatsApp formatting. Editable in Outstanding settings.
+export const DEFAULT_RANJAN_NOTICE = [
+  "*IMPORTANT NOTICE – STRICT PAYMENT POLICY*",
+  "",
+  "All concerned are hereby informed that *no new orders shall be accepted from parties having outstanding payments overdue for more than 180 days (6 months).*",
+  "",
+  "A credit period of six months is already substantial and more than sufficient time for payment settlement. Such prolonged outstanding payments cannot be entertained any further.",
+  "",
+  "No exceptions or deviations from this policy will be permitted without prior approval from management.",
+  "",
+  "_By Order of Management_",
+  "*RANJAN FABRICS PVT. LTD.*",
+].join("\n");
+export const loadSettings = (source) => ({ creditDays: 60, footer: DEFAULT_FOOTER, paymentDetails: "", fifoAdvance: true, notice: source === "ranjan" ? DEFAULT_RANJAN_NOTICE : "", noticeOn: source === "ranjan", ...read(kk(K_SET, source), {}) });
 export const saveSettings = (s, source) => write(kk(K_SET, source), s);
 
 // Collections recorded against the outstanding + payment advices issued to the supplier.
@@ -654,6 +668,7 @@ export function buildStatementMessage(group, asOn, opts = {}) {
     if (parts.length) out.push("", "Ageing:", ...parts);
   }
   if (opts.payment) out.push("", "*Payment details*", opts.payment);
+  if (opts.notice) out.push("", opts.notice);
   if (footer) out.push("", footer);
   out.push("", "Regards", company);
   return out.join("\n");

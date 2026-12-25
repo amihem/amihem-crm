@@ -51,7 +51,7 @@ function wrap(ctx, text, maxW, size) {
   return out.filter((l) => l !== "" || out.length > 1);
 }
 
-export function renderStatementCanvas(group, asOn, { creditDays = 60, footer = "", company = getCompanyName(), payment = "" } = {}) {
+export function renderStatementCanvas(group, asOn, { creditDays = 60, footer = "", company = getCompanyName(), payment = "", notice = "" } = {}) {
   const bills = [...group.bills].sort((a, b) => a.date.localeCompare(b.date));
   const n = bills.length;
   const maxAmt = Math.max(1, ...bills.map((b) => Math.abs(b.outstanding)));
@@ -62,6 +62,11 @@ export function renderStatementCanvas(group, asOn, { creditDays = 60, footer = "
   const fLines = footer ? wrap(m, footer, W - 96, 21) : [];
   const pLines = payment ? wrap(m, payment, W - 96 - 56, 21) : [];
   const words = group.total > 0 ? inWords(group.total) : "";
+  // notice box: first line is the heading, the rest is wrapped body text (WhatsApp *bold* / _italic_ marks dropped)
+  const nParas = String(notice || "").replace(/[*_]/g, "").split("\n");
+  const nHead = nParas[0] || "";
+  const nLines = notice ? wrap(m, nParas.slice(1).join("\n").replace(/^\n+/, ""), W - 96 - 56, 20) : [];
+  const noticeH = notice ? 74 + nLines.length * 28 : 0;
 
   const ROW = 76;
   const tableTop = 740;
@@ -69,7 +74,8 @@ export function renderStatementCanvas(group, asOn, { creditDays = 60, footer = "
   const wordsH = words ? 40 : 0;
   const payTop = totalTop + 84 + wordsH + 18;
   const payH = pLines.length ? 64 + pLines.length * 30 : 0;
-  const footStart = totalTop + 84 + wordsH + (payH ? 18 + payH : 0) + 40;
+  const noticeTop = totalTop + 84 + wordsH + (payH ? 18 + payH : 0) + 18;
+  const footStart = totalTop + 84 + wordsH + (payH ? 18 + payH : 0) + (noticeH ? 18 + noticeH : 0) + 40;
   const H = footStart + (fLines.length ? fLines.length * 32 + 20 : 0) + 70;
 
   const canvas = document.createElement("canvas");
@@ -171,6 +177,13 @@ export function renderStatementCanvas(group, asOn, { creditDays = 60, footer = "
     rr(ctx, 48, payTop, W - 96, payH, 16, "#F3F4F6");
     T(ctx, "PAYMENT DETAILS", 76, payTop + 38, { size: 18, weight: 700, color: GRAY });
     pLines.forEach((l, i) => T(ctx, l, 76, payTop + 74 + i * 30, { size: 21, weight: 600, color: NAVY }));
+  }
+
+  if (noticeH) {
+    rr(ctx, 48, noticeTop, W - 96, noticeH, 16, "#FDF3E3");
+    ctx.fillStyle = "#C9862D"; ctx.fillRect(48, noticeTop + 12, 6, noticeH - 24);
+    T(ctx, nHead, 76, noticeTop + 42, { size: 21, weight: 700, color: "#8A5A12" });
+    nLines.forEach((l, i) => T(ctx, l, 76, noticeTop + 80 + i * 28, { size: 20, color: "#5B4524" }));
   }
 
   // footer
