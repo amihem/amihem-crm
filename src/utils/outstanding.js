@@ -85,15 +85,42 @@ export const saveLinks = (l, source) => write(kk(K_LINKS, source), l);
 export const loadSent = (source) => read(kk(K_SENT, source), {});
 export const saveSent = (s, source) => write(kk(K_SENT, source), s);
 export const DEFAULT_FOOTER = "Kindly arrange the payment at the earliest. Please ignore if already paid.";
-// Supplier's 180-day payment policy, worded politely for the customer — sent with every reminder / statement with the reminder / statement (WhatsApp text and image card).
-// Kept short so the message stays readable; *bold* / _italic_ are WhatsApp formatting. Editable in Outstanding settings.
-export const DEFAULT_RANJAN_NOTICE = [
+// Supplier's 180-day dispatch policy, worded politely for the customer and sent as a message from the mill.
+// Two versions, picked per customer from the age of the oldest bill (see policyNoticeFor):
+//   crossed  = a bill is at / beyond the limit (180 days)   -> dispatch is on hold until cleared
+//   heading  = a bill is inside the warning window (150–179) -> pay before it crosses
+// {days} {amount} {list} are filled in per customer. *bold* / _italic_ are WhatsApp formatting.
+export const DEFAULT_NOTICE_CROSSED = [
   "🙏 *Important Message from Ranjan Fabrics (Mill)*",
-  "The mill management has informed us that it will not be able to dispatch any new order for parties whose bills are pending beyond *180 days (6 months)*.",
-  "To keep your dispatches running without interruption, we kindly request you to keep your bills *within 180 days*.",
-  "Thank you for your continued support and cooperation.",
+  "Your bills are pending beyond *{days} days (6 months)*, and the mill is unable to dispatch any new order until they are cleared.",
+  "Kindly arrange payment of *{amount}* (bills beyond {days} days) at the earliest so that your dispatches can resume.",
+  "Thank you for your understanding and cooperation.",
 ].join("\n");
-export const loadSettings = (source) => ({ creditDays: 60, footer: DEFAULT_FOOTER, paymentDetails: "", fifoAdvance: true, notice: source === "ranjan" ? DEFAULT_RANJAN_NOTICE : "", noticeOn: source === "ranjan", ...read(kk(K_SET, source), {}) });
+export const DEFAULT_NOTICE_HEADING = [
+  "🙏 *Friendly Reminder from Ranjan Fabrics (Mill)*",
+  "The mill is unable to dispatch any new order against bills pending beyond *{days} days (6 months)*.",
+  "Your following bills will cross {days} days soon:",
+  "{list}",
+  "Kindly arrange payment before these dates so that your dispatches continue without interruption.",
+  "Thank you for your cooperation.",
+].join("\n");
+
+export function policyNoticeFor(group, asOn, settings) {
+  if (!settings?.noticeOn || !group) return "";
+  const limit = Number(settings.policyDays) || 180;
+  const warn = Number(settings.warnDays) || 30;
+  const bills = (group.bills || []).filter((b) => b.outstanding > 0);
+  const crossed = bills.filter((b) => b.days >= limit);
+  if (crossed.length) {
+    const amount = crossed.reduce((t, b) => t + b.outstanding, 0);
+    return String(settings.noticeCrossed || DEFAULT_NOTICE_CROSSED).replace(/\{days\}/g, limit).replace(/\{amount\}/g, `₹${formatCurrency(amount)}`);
+  }
+  const soon = bills.filter((b) => b.days >= limit - warn).sort((a, b) => b.days - a.days);
+  if (!soon.length) return "";
+  const list = soon.map((b) => `• Bill *${b.billNo}* | ₹${formatCurrency(b.outstanding)} | crosses ${limit} days on *${fmtDate(addDaysIso(asOn, limit - b.days))}*`).join("\n");
+  return String(settings.noticeHeading || DEFAULT_NOTICE_HEADING).replace(/\{days\}/g, limit).replace(/\{list\}/g, list);
+}
+export const loadSettings = (source) => ({ creditDays: 60, footer: DEFAULT_FOOTER, paymentDetails: "", fifoAdvance: true, noticeCrossed: DEFAULT_NOTICE_CROSSED, noticeHeading: DEFAULT_NOTICE_HEADING, policyDays: 180, warnDays: 30, noticeOn: source === "ranjan", ...read(kk(K_SET, source), {}) });
 export const saveSettings = (s, source) => write(kk(K_SET, source), s);
 
 // Collections recorded against the outstanding + payment advices issued to the supplier.
