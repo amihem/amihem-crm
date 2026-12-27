@@ -85,14 +85,13 @@ export const saveLinks = (l, source) => write(kk(K_LINKS, source), l);
 export const loadSent = (source) => read(kk(K_SENT, source), {});
 export const saveSent = (s, source) => write(kk(K_SENT, source), s);
 export const DEFAULT_FOOTER = "Kindly arrange the payment at the earliest. Please ignore if already paid.";
-// Supplier's strict payment policy — sent to every customer with the reminder / statement (WhatsApp text and image card).
+// Supplier's 180-day payment policy, worded politely for the customer — sent with every reminder / statement with the reminder / statement (WhatsApp text and image card).
 // Kept short so the message stays readable; *bold* / _italic_ are WhatsApp formatting. Editable in Outstanding settings.
 export const DEFAULT_RANJAN_NOTICE = [
-  "⚠️ *IMPORTANT NOTICE – PAYMENT POLICY*",
-  "New orders will *not be accepted* from parties whose payments are overdue for more than *180 days (6 months)*.",
-  "Six months of credit is already ample, and no exception is made without management approval.",
-  "Kindly clear your overdue to avoid any hold on new orders.",
-  "_— Ranjan Fabrics Pvt. Ltd._",
+  "🙏 *Important Message from Ranjan Fabrics (Mill)*",
+  "The mill management has informed us that it will not be able to dispatch any new order for parties whose bills are pending beyond *180 days (6 months)*.",
+  "To keep your dispatches running without interruption, we kindly request you to keep your bills *within 180 days*.",
+  "Thank you for your continued support and cooperation.",
 ].join("\n");
 export const loadSettings = (source) => ({ creditDays: 60, footer: DEFAULT_FOOTER, paymentDetails: "", fifoAdvance: true, notice: source === "ranjan" ? DEFAULT_RANJAN_NOTICE : "", noticeOn: source === "ranjan", ...read(kk(K_SET, source), {}) });
 export const saveSettings = (s, source) => write(kk(K_SET, source), s);
