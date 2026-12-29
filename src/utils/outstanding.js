@@ -221,6 +221,19 @@ function toNum(v) {
 // Understands the "Party Wise Outstanding" layout (a "Party : NAME" row,
 // then bill rows, then "Party Total") and also a flat table that has a
 // Party column. Columns are located from the header row when present.
+// A report's "ageing / late days" column occasionally gets read wrongly (e.g. a bill dated on the report date picking up
+// its amount as the days). A bill can never be older than its own date, so any value far above the date-based age is replaced by it.
+export function fixBillDays(snap) {
+  if (!snap?.bills?.length || !snap.asOn) return snap;
+  let changed = false;
+  const bills = snap.bills.map((b) => {
+    const real = Math.max(0, diffDays(snap.asOn, b.date));
+    if (b.days > real + 30 || !Number.isFinite(b.days) || b.days < 0) { changed = true; return { ...b, days: real }; }
+    return b;
+  });
+  return changed ? { ...snap, bills } : snap;
+}
+
 export function parseRows(rows, fileName = "") {
   let asOn = null;
   let party = null;
@@ -304,7 +317,7 @@ export function parseRows(rows, fileName = "") {
   if (!bills.length) {
     throw new Error("No bills found. Expected columns: Bill Date, Bill No, Bill Amount, Credit Amount, Outstanding, Ageing Days.");
   }
-  return { asOn, fileName, uploadedAt: new Date().toISOString(), bills, skipped };
+  return fixBillDays({ asOn, fileName, uploadedAt: new Date().toISOString(), bills, skipped });
 }
 
 const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
@@ -373,7 +386,7 @@ export function parseRanjanLines(lines, fileName = "") {
   if (!bills.length) {
     throw new Error("No bills found. Expected the “Agent Outstanding With Party Eject” report (Party / Bill No / Date / Debit / Credit / Balance / Late Days).");
   }
-  return { asOn: asOn || todayIso(), company, meta, fileName, uploadedAt: new Date().toISOString(), bills, skipped };
+  return fixBillDays({ asOn: asOn || todayIso(), company, meta, fileName, uploadedAt: new Date().toISOString(), bills, skipped });
 }
 
 // Excel/CSV rows -> one text line per row (dates written dd/mm/yy)
