@@ -28,7 +28,7 @@ import {
 } from "../utils/statementImage";
 import {
   BUCKETS, bucketOf, fmtDate, groupParties, overdueAmount, matchParty, resolvePhone,
-  buildStatementMessage, policyNoticeFor, DEFAULT_NOTICE_CROSSED, DEFAULT_NOTICE_HEADING, parseOutstandingFile, diffDays, exportExcel,
+  buildStatementMessage, fixBillDays, policyNoticeFor, DEFAULT_NOTICE_CROSSED, DEFAULT_NOTICE_HEADING, parseOutstandingFile, diffDays, exportExcel,
   loadSnapshot, saveSnapshot, loadLinks, saveLinks, loadSent, saveSent,
   loadSettings, saveSettings, DEFAULT_FOOTER, compactINR, summaryMessage, SOURCES, companyFor, loadCollections, saveCollections,
   billKey, subGroup, nextHistory, fifoSnapshot, riskOf,
@@ -98,7 +98,8 @@ function OutstandingSource({ source, sourceBar, onUpdate }) {
   const showToast = useToast();
   const fileRef = useRef(null);
 
-  const [snapRaw, setSnap] = useState(() => loadSnapshot(source));
+  const [snapState, setSnap] = useState(() => loadSnapshot(source));
+  const snapRaw = useMemo(() => fixBillDays(snapState), [snapState]); // heals ageing already stored from an earlier upload
   const [asOnPick, setAsOnPick] = useState(null); // back-dated view (null = report date)
   // Back-dated view: bills after the chosen date are dropped and ageing is recounted
   // from that date. Amounts stay as per the uploaded report (later payments are not undone).
