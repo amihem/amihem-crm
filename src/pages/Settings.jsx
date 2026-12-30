@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext.jsx";
 import { useConfirm } from "../context/ConfirmContext.jsx";
 import { useCustomers, useProducts, useTickets, useFollowUps } from "../context/domains.jsx";
 import { activeBackend } from "../services/dataService";
+import { getIndentHeader, setIndentHeader, DEFAULT_INDENT_HEADER } from "../services/companyProfile";
 import { buildSeed } from "../data/seed";
 import {
   exportBackup, restoreBackup, parseSpreadsheet, mapCustomerRows, mapProductRows,
@@ -149,6 +150,8 @@ export default function Settings() {
         </div>
       )}
 
+      <IndentHeaderCard />
+
       <SettingsCard title="Session">
         <p className="text-sm">Signed in as <strong>{session?.name}</strong> — {session?.role}</p>
         <button onClick={logout} className="mt-2 text-xs font-semibold text-rust hover:underline w-fit">
@@ -220,5 +223,26 @@ function ToolbarTile({ icon: Icon, label, tone, onClick, disabled }) {
       <Icon size={18} strokeWidth={2} />
       {label}
     </button>
+  );
+}
+
+// letterhead printed at the top of the Indent / Order form PDF
+function IndentHeaderCard() {
+  const [h, setH] = useState(getIndentHeader);
+  const [saved, setSaved] = useState(false);
+  const set = (k) => (e) => { setSaved(false); setH({ ...h, [k]: e.target.value }); };
+  const inp = "border border-line rounded-lg px-3 py-2 text-sm bg-white w-full outline-none focus:border-ink2";
+  return (
+    <SettingsCard title="Indent form header" desc="Shown at the top of the order / indent PDF.">
+      <input className={inp} value={h.name} onChange={set("name")} placeholder="Firm name" />
+      <input className={inp} value={h.tagline} onChange={set("tagline")} placeholder="Tagline (e.g. INDENTING AGENT)" />
+      <input className={inp} value={h.address} onChange={set("address")} placeholder="Address" />
+      <input className={inp} value={h.contact} onChange={set("contact")} placeholder="Email, phone" />
+      <div className="flex gap-2 items-center">
+        <button onClick={() => { setIndentHeader(h); setSaved(true); }} className="px-4 py-2 rounded-lg text-sm font-semibold bg-ink text-white hover:bg-ink2">Save header</button>
+        <button onClick={() => { setH({ ...DEFAULT_INDENT_HEADER }); setSaved(false); }} className="text-xs font-semibold text-ink2 hover:underline">Reset</button>
+        {saved && <span className="text-xs text-loom font-semibold">Saved</span>}
+      </div>
+    </SettingsCard>
   );
 }

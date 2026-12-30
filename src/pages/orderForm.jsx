@@ -10,7 +10,7 @@ import { newId } from "../utils/helpers";
 import { blankLine, lineAmt, num, qtyText, inr, todayIso, nextOrderNo } from "../utils/orders";
 
 export function blankOrder(orders) {
-  return { orderNo: nextOrderNo(orders), date: todayIso(), customerId: "", poNumber: "", poDate: "", source: "WhatsApp", status: "Order Received", millName: "", deliveryDate: "", paymentTerms: "", commissionPct: "", poText: "", remarks: "", lines: [blankLine()] };
+  return { orderNo: nextOrderNo(orders), date: todayIso(), customerId: "", poNumber: "", poDate: "", source: "WhatsApp", status: "Order Received", millName: "", deliveryDate: "", paymentTerms: "", transport: "", packing: "", shipTo: "", commissionPct: "", poText: "", remarks: "", lines: [blankLine()] };
 }
 
 // Customer + quality come from the masters; a new one can be added without leaving the form.
@@ -18,7 +18,7 @@ export default function OrderForm({ initial, customers, products, onSaveCustomer
   const [f, setF] = useState(initial);
   const [quickAdd, setQuickAdd] = useState(null); // null | "customer" | { line: id }
   // PO / terms / commission are rarely needed (few customers send a formal PO) — kept under "More details"
-  const [more, setMore] = useState(() => !!(initial.poNumber || initial.poDate || initial.poText || initial.paymentTerms || initial.commissionPct || initial.millName || initial.id));
+  const [more, setMore] = useState(() => !!(initial.poNumber || initial.poDate || initial.poText || initial.paymentTerms || initial.commissionPct || initial.millName || initial.transport || initial.packing || initial.shipTo || initial.id));
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const cust = customers.find((c) => c.id === f.customerId);
 
@@ -102,11 +102,14 @@ export default function OrderForm({ initial, customers, products, onSaveCustomer
             <Field label="PO Date"><TextInput type="date" value={f.poDate} onChange={set("poDate")} /></Field>
             <Field label="Mill / Supplier"><TextInput value={f.millName} onChange={set("millName")} /></Field>
             <Field label="Payment Terms"><TextInput value={f.paymentTerms} onChange={set("paymentTerms")} placeholder="e.g. 30 days" /></Field>
+            <Field label="Transport"><TextInput value={f.transport} onChange={set("transport")} /></Field>
+            <Field label="Packing Requirement"><TextInput value={f.packing} onChange={set("packing")} /></Field>
             <Field label="Commission %"><TextInput inputMode="decimal" value={f.commissionPct} onChange={set("commissionPct")} /></Field>
             <Field label="Received via"><Select options={ORDER_SOURCE} value={f.source} onChange={set("source")} /></Field>
             <Field label="Status"><Select options={ORDER_STATUS} value={f.status} onChange={set("status")} /></Field>
             <Field label="Order No"><TextInput value={f.orderNo} onChange={set("orderNo")} /></Field>
           </div>
+          <Field label="Ship To (if different from billing)"><TextInput value={f.shipTo} onChange={set("shipTo")} /></Field>
           <Field label="Original order message (paste from WhatsApp / email)"><TextArea rows={3} value={f.poText} onChange={set("poText")} /></Field>
         </div>
       )}
