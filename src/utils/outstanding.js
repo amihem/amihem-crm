@@ -524,7 +524,7 @@ export function subGroup(g, keys) {
 // is only tracked) and the amount may be the old outstanding or any other figure.
 // item = { id, party, billNo, type, amount, oldAmt, ref, note, date, status: "open" | "closed" }
 export const DIFF_TYPES = ["Garments Claim", "Rate Diff", "Other Difference"];
-const refKey = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+export const refKey = (s) => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const r2 = (n) => Math.round(n * 100) / 100;
 export function applyDiffs(snap, items) {
   if (!snap) return snap;
