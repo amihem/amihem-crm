@@ -146,7 +146,7 @@ function PlanRow({ r, days, asOn, onChange }) {
   const taken = (type) => new Set((type === "recv" ? r.recv : r.exp).flatMap((e) => e.keys || []));
   const Fig = ({ label, v, cls }) => (<div><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">{label}</div><div className={`text-sm font-bold ${cls}`}>{inr(v)}</div></div>);
   return (
-    <div className="bg-white border border-line rounded-xl p-3 flex flex-col gap-3">
+    <div className={`bg-white border rounded-xl p-3 flex flex-col gap-3 ${r.claims.length ? "border-[#E3B25D] border-l-4 bg-[#FFFBF3]" : "border-line"}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <div className="font-semibold text-sm truncate">{r.name}</div>
@@ -154,11 +154,25 @@ function PlanRow({ r, days, asOn, onChange }) {
         </div>
         <div className="flex gap-4 text-right">
           <Fig label="Overdue" v={r.amt} cls="text-rust" />
+          {r.claims.length > 0 && <Fig label="Claims / Diff" v={r.claimAmt} cls="text-[#8A5A12] bg-[#FDE6B4] rounded px-1.5" />}
+          {r.claims.length > 0 && <Fig label="Total" v={r.total} cls="" />}
           <Fig label="Received (not in report yet)" v={r.cleared} cls="text-loom" />
           <Fig label="Balance" v={r.balance} cls="" />
           <Fig label="Expected" v={r.expected} cls="text-thread" />
         </div>
       </div>
+      {r.claims.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A5A12]">Claims / Differences — not part of overdue, but to be settled with the mill</span>
+          <div className="flex flex-wrap gap-1.5">
+            {r.claims.map((d) => (
+              <span key={d.id} className="px-2.5 py-1.5 rounded-lg border border-[#E3B25D] bg-[#FDE6B4] text-[#6B430A] text-xs font-semibold">
+                ⚠ {d.type}{d.billNo ? ` · ${shortInv(d.billNo)}` : ""} · {inr(d.amount)}{d.billDays != null ? ` · ${d.billDays}d` : ""}{d.ref ? ` · ${d.ref}` : ""}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
       {r.adjustedAmt > 0 && <div className="text-[11px] text-loom">✓ {inr(r.adjustedAmt)} of your received cheques is already adjusted in the latest report and is not deducted again.</div>}
       {r.bills.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
@@ -182,13 +196,13 @@ function PlanRow({ r, days, asOn, onChange }) {
   );
 }
 
-export default function PaymentPlanTab({ bills, asOn, company, days, onDays, plan, onChange, onChangeMany, showToast }) {
+export default function PaymentPlanTab({ bills, rawBills = [], diffs = [], asOn, company, days, onDays, plan, onChange, onChangeMany, showToast }) {
   const [limit, setLimit] = useState(String(days));
   const [q, setQ] = useState("");
   const [st, setSt] = useState("all"); // all | pending | E | R
   const [busy, setBusy] = useState(false);
-  const rows = useMemo(() => buildPlanRows({ bills, days, plan, asOn }), [bills, days, plan, asOn]);
-  const hasSt = (r, k) => (k === "pending" ? r.bills.some((b) => !b.st) : r.bills.some((b) => b.st === k));
+  const rows = useMemo(() => buildPlanRows({ bills, days, plan, asOn, diffs, rawBills }), [bills, days, plan, asOn, diffs, rawBills]);
+  const hasSt = (r, k) => (k === "claims" ? r.claims.length > 0 : k === "pending" ? r.bills.some((b) => !b.st) : r.bills.some((b) => b.st === k));
   const shown = rows.filter((r) => (!q || r.name.toLowerCase().includes(q.toLowerCase())) && (st === "all" || hasSt(r, st)));
   const t = planTotals(rows);
   // one tap after loading a new Ranjan report: every cheque deposited up to the report date is treated as already adjusted in it
@@ -208,8 +222,8 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
     catch { showToast("Couldn't build the PDF — please try again.", "error"); }
     finally { setBusy(false); }
   };
-  const Stat = ({ label, value, tone = "" }) => (
-    <div className="bg-white border border-line rounded-xl px-3 py-2 min-w-0">
+  const Stat = ({ label, value, tone = "", highlight = false }) => (
+    <div className={`rounded-xl px-3 py-2 min-w-0 border ${highlight ? "bg-[#FDE6B4] border-[#E3B25D]" : "bg-white border-line"}`}>
       <div className="text-[10px] font-semibold uppercase tracking-wide text-muted">{label}</div>
       <div className={`text-base font-bold whitespace-nowrap ${tone}`}>{value}</div>
     </div>
@@ -223,7 +237,8 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <Stat label={`Customers > ${days}d`} value={t.n} />
-        <Stat label="Outstanding" value={inr(t.amt)} tone="text-rust" />
+        <Stat label="Overdue outstanding" value={inr(t.amt)} tone="text-rust" />
+        <Stat label={`Claims / Differences${t.claimN ? ` (${t.claimN})` : ""}`} value={inr(t.claimAmt)} tone="text-[#8A5A12]" highlight />
         <Stat label="Received, not in report yet" value={inr(t.cleared)} tone="text-loom" />
         <Stat label="Expected (bill + on a/c)" value={inr(t.expected)} tone="text-thread" />
       </div>
@@ -236,7 +251,7 @@ export default function PaymentPlanTab({ bills, asOn, company, days, onDays, pla
         <button onClick={pdf} disabled={!rows.length || busy} className="bg-ink text-white px-3 py-2 rounded-lg text-sm font-semibold disabled:opacity-40 flex items-center gap-1.5"><FileText size={14} /> {busy ? "Preparing…" : "PDF for Mill"}</button>
       </div>
       <div className="flex gap-1.5 flex-wrap">
-        {[["all", "All"], ["pending", "Pending"], ["E", "Expected"], ["R", "Received"]].map(([k, l]) => (
+        {[["all", "All"], ["pending", "Pending"], ["E", "Expected"], ["R", "Received"], ["claims", "Claims / Diff"]].map(([k, l]) => (
           <button key={k} onClick={() => setSt(k)} className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${st === k ? "bg-ink text-white border-ink" : "border-line hover:bg-paper"}`}>{l}</button>
         ))}
       </div>
