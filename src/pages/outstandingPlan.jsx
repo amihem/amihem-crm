@@ -122,7 +122,7 @@ function EntryList({ title, tone, list, bills, onAdd, onEdit, onToggle }) {
   );
 }
 
-function PlanRow({ r, days, asOn, onChange }) {
+function PlanRow({ r, days, asOn, onChange, onEditClaim, onAddClaim, onToggleClaim }) {
   const [remarks, setRemarks] = useState(r.remarks);
   const [modal, setModal] = useState(null); // { type: "recv"|"exp", entry? }
   const save = (patch) => onChange(r.key, r.name, patch);
@@ -161,17 +161,25 @@ function PlanRow({ r, days, asOn, onChange }) {
           <Fig label="Expected" v={r.expected} cls="text-thread" />
         </div>
       </div>
-      {r.claims.length > 0 && (
+      {r.claims.length > 0 ? (
         <div className="flex flex-col gap-1.5">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A5A12]">Claims / Differences — not part of overdue, but to be settled with the mill</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A5A12]">Claims / Differences — not part of overdue, to be settled with the mill</span>
+            <button onClick={() => onAddClaim(r.name)} className="px-2.5 py-1 rounded-md border border-[#E3B25D] text-[11px] font-semibold text-[#6B430A] hover:bg-[#FDE6B4] flex items-center gap-1 shrink-0"><Plus size={12} /> Add</button>
+          </div>
           <div className="flex flex-wrap gap-1.5">
             {r.claims.map((d) => (
-              <span key={d.id} className="px-2.5 py-1.5 rounded-lg border border-[#E3B25D] bg-[#FDE6B4] text-[#6B430A] text-xs font-semibold">
-                ⚠ {d.type}{d.billNo ? ` · ${shortInv(d.billNo)}` : ""} · {inr(d.amount)}{d.billDays != null ? ` · ${d.billDays}d` : ""}{d.ref ? ` · ${d.ref}` : ""}
+              <span key={d.id} className="inline-flex items-stretch rounded-lg border border-[#E3B25D] bg-[#FDE6B4] text-[#6B430A] text-xs font-semibold overflow-hidden">
+                <button onClick={() => onEditClaim(d.id)} title="Edit this claim / difference" className="px-2.5 py-1.5 hover:bg-[#F9D88F] text-left">
+                  ⚠ {d.type}{d.billNo ? ` · ${shortInv(d.billNo)}` : ""} · {inr(d.amount)}{d.billDays != null ? ` · ${d.billDays}d` : ""}{d.ref ? ` · ${d.ref}` : ""} <span className="opacity-60">✎</span>
+                </button>
+                <button onClick={() => { if (window.confirm(`Mark this ${d.type} (${inr(d.amount)}) as settled? It will leave the plan.`)) onToggleClaim(d.id); }} title="Mark as settled" className="px-2 border-l border-[#E3B25D] hover:bg-[#F9D88F]">✓</button>
               </span>
             ))}
           </div>
         </div>
+      ) : (
+        <button onClick={() => onAddClaim(r.name)} className="self-start text-[11px] font-semibold text-[#8A5A12] hover:underline flex items-center gap-1"><Plus size={12} /> Claim / Difference</button>
       )}
       {r.adjustedAmt > 0 && <div className="text-[11px] text-loom">✓ {inr(r.adjustedAmt)} of your received cheques is already adjusted in the latest report and is not deducted again.</div>}
       {r.bills.length > 0 && (
@@ -196,7 +204,7 @@ function PlanRow({ r, days, asOn, onChange }) {
   );
 }
 
-export default function PaymentPlanTab({ bills, rawBills = [], diffs = [], asOn, company, days, onDays, plan, onChange, onChangeMany, showToast }) {
+export default function PaymentPlanTab({ bills, rawBills = [], diffs = [], onEditClaim, onAddClaim, onToggleClaim, asOn, company, days, onDays, plan, onChange, onChangeMany, showToast }) {
   const [limit, setLimit] = useState(String(days));
   const [q, setQ] = useState("");
   const [st, setSt] = useState("all"); // all | pending | E | R
@@ -257,7 +265,7 @@ export default function PaymentPlanTab({ bills, rawBills = [], diffs = [], asOn,
       </div>
       <p className="text-xs text-muted">Add each cheque received (with its deposit date and cheque no.) and each expected payment — either bill-to-bill (tap the invoices) or on account (type the amount), or both in one entry. Bill-wise and on-account amounts are added together in the totals. Saved automatically. Bills under claim / difference are not included. Excel has the party-wise plan, an invoice-wise sheet and a cheque-by-cheque sheet; exports are as on {fmtDate(asOn)}.</p>
       {!shown.length && <div className="bg-white border border-line rounded-xl p-8 text-center text-sm text-muted">{rows.length ? "No customer matches the search." : `No customer has outstanding beyond ${days} days.`}</div>}
-      {shown.map((r) => <PlanRow key={r.key + r.updatedAt} r={r} days={days} asOn={asOn} onChange={onChange} />)}
+      {shown.map((r) => <PlanRow key={r.key + r.updatedAt} r={r} days={days} asOn={asOn} onChange={onChange} onEditClaim={onEditClaim} onAddClaim={onAddClaim} onToggleClaim={onToggleClaim} />)}
     </div>
   );
 }
