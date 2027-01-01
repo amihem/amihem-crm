@@ -47,8 +47,13 @@ export function entryText(e, bills = []) {
 // Every entry remembers what the report looked like when it was recorded:
 //   e.base[key]  = invoice outstanding then, e.baseAmt = customer's overdue then, e.rpt = report date then.
 // A newer Ranjan upload is compared against that, so payments the mill has already adjusted drop out by themselves.
-function makeRow(key, name, old, net, p, asOn, claims = []) {
-  const amt = old.reduce((s, b) => s + b.outstanding, 0);
+function makeRow(key, name, old, net, p, asOn, claims0 = []) {
+  const amt = old.reduce((s, b) => s + b.outstanding, 0); // overdue exactly as in the report — claims are never carved out of it
+  // claims / differences can be subtracted from it on request: p.ded = { [claimId]: true } ticks the ones to deduct
+  const ded = p.ded || {};
+  const claims = claims0.map((d) => ({ ...d, ded: !!ded[d.id] }));
+  const claimLess = claims.filter((d) => d.ded).reduce((t, d) => t + (Number(d.amount) || 0), 0);
+  const netOver = Math.max(0, amt - claimLess);
   const { recv, exp } = entriesOf(p);
   const cur = new Map(old.map((b) => [markKey(b), b.outstanding]));
 
@@ -90,7 +95,7 @@ function makeRow(key, name, old, net, p, asOn, claims = []) {
 
   const rKeys = new Set(recvX.filter((e) => !e.done).flatMap((e) => e.keys || []));
   const eKeys = new Set(expX.filter((e) => !e.done).flatMap((e) => e.keys || []));
-  const bills = old.map((b) => ({ ...b, st: rKeys.has(markKey(b)) ? "R" : eKeys.has(markKey(b)) ? "E" : "" }));
+  const bills = old.map((b) => ({ ...b, st: rKeys.has(markKey(b)) ? "R" : eKeys.has(markKey(b)) ? "E" : "", claimOn: claims.filter((d) => d.billNo && refKey(d.billNo) === refKey(b.billNo)).reduce((t, d) => t + (Number(d.amount) || 0), 0) }));
   const recvBill = recvX.reduce((s, e) => s + e.billPend, 0);
   const recvAcct = recvX.reduce((s, e) => s + (e.acctAdj ? 0 : num(e.acctAmt)), 0);
   const expBill = expX.reduce((s, e) => s + e.billNow, 0);
@@ -100,10 +105,12 @@ function makeRow(key, name, old, net, p, asOn, claims = []) {
   const last = (list) => list.map((e) => e.on).filter(Boolean).sort().pop() || "";
   return {
     key, name, bills, n: old.length, oldest: old[0]?.days || 0, amt, net, recv: recvX, exp: expX,
-    claims, claimAmt: claims.reduce((t, d) => t + (Number(d.amount) || 0), 0), total: amt + claims.reduce((t, d) => t + (Number(d.amount) || 0), 0),
+    claims, claimAmt: claims.reduce((t, d) => t + (Number(d.amount) || 0), 0),
+    // amt = overdue as per report; claimLess = ticked claims; net = overdue after subtracting them (what is expected from the customer)
+    claimLess, net: netOver,
     recvBill, recvAcct, cleared, adjustedAmt, clearedOn: last(recv),
     expBill, expAcct, expected: expBill + expAcct, expectedOn: last(exp),
-    balance: Math.max(0, amt - cleared), remarks: p.remarks || "", updatedAt: p.updatedAt || "",
+    balance: Math.max(0, netOver - cleared), remarks: p.remarks || "", updatedAt: p.updatedAt || "",
   };
 }
 
@@ -116,7 +123,7 @@ export function buildPlanRows({ bills, days, plan = {}, asOn = "", diffs = [], r
     const pk = partyKey(d.party);
     const rk = refKey(d.billNo);
     const b = rk ? rawBills.find((x) => partyKey(x.party) === pk && refKey(x.billNo) === rk) : null;
-    const item = { id: d.id, party: d.party, type: d.type, billNo: d.billNo || "", amount: Number(d.amount) || 0, ref: d.ref || "", note: d.note || "", billDate: b?.date || "", billDays: b ? b.days : null };
+    const item = { id: d.id, party: d.party, type: d.type, billNo: d.billNo || "", amount: Number(d.amount) || 0, applied: d.linked ? Number(d.applied) || 0 : 0, ref: d.ref || "", note: d.note || "", billDate: b?.date || "", billDays: b ? b.days : null };
     claimsBy.set(pk, [...(claimsBy.get(pk) || []), item]);
   });
   const seen = new Set();
@@ -142,28 +149,28 @@ export function buildPlanRows({ bills, days, plan = {}, asOn = "", diffs = [], r
 
 export const planTotals = (rows) => {
   const sum = (k) => rows.reduce((s, r) => s + r[k], 0);
-  return { n: rows.length, bills: sum("n"), amt: sum("amt"), claimAmt: sum("claimAmt"), total: sum("total"), claimN: rows.reduce((t, r) => t + r.claims.length, 0), cleared: sum("cleared"), recvBill: sum("recvBill"), recvAcct: sum("recvAcct"), balance: sum("balance"), expected: sum("expected"), expBill: sum("expBill"), expAcct: sum("expAcct") };
+  return { n: rows.length, bills: sum("n"), amt: sum("amt"), claimAmt: sum("claimAmt"), claimLess: sum("claimLess"), net: sum("net"), claimN: rows.reduce((t, r) => t + r.claims.length, 0), cleared: sum("cleared"), recvBill: sum("recvBill"), recvAcct: sum("recvAcct"), balance: sum("balance"), expected: sum("expected"), expBill: sum("expBill"), expAcct: sum("expAcct") };
 };
 
 const details = (r) => {
   const a = r.recv.map((e) => `Rcvd${e.done ? " (adjusted in report)" : ""}: ${entryText(e, r.bills)}`);
   const b = r.exp.filter((e) => !e.done).map((e) => `Exp: ${entryText(e, r.bills)}`);
-  const c = r.claims.map((d) => `CLAIM/DIFF: ${d.type}${d.billNo ? ` · bill ${d.billNo}` : ""} · ${rs(d.amount)}${d.ref ? ` · ref ${d.ref}` : ""}`);
+  const c = r.claims.map((d) => `CLAIM/DIFF: ${d.type}${d.billNo ? ` · bill ${d.billNo}` : ""} · ${rs(d.amount)}${d.ded ? " (subtracted from overdue)" : " (not subtracted)"}${d.ref ? ` · ref ${d.ref}` : ""}`);
   return [...c, ...a, ...b, r.remarks].filter(Boolean).join("\n");
 };
 
 // ---------- Excel: "Payment Plan" (filter + total) and "Bill Details" ----------
 export function downloadPlanExcel({ rows, days }, filename) {
   // Claims / Differences sit beside the overdue amount: F = open claims, G = overdue + claims
-  const head = ["S.No", "Customer", "No. of Bills", "Oldest (Days)", `Overdue > ${days} Days`, "Claims / Differences", "Total (Overdue + Claims)", "Received (Bill-wise)", "Received (On A/c)", "Total Received", "Balance (Overdue)", "Expected (Bill-wise)", "Expected (On A/c)", "Total Expected", "Claim / Cheque / Date Details & Remarks"];
-  const body = rows.map((r, i) => [i + 1, r.name, r.n, r.oldest || "", r.amt, r.claimAmt || "", r.total, r.recvBill || "", r.recvAcct || "", r.cleared, r.balance, r.expBill || "", r.expAcct || "", r.expected, details(r)]);
+  const head = ["S.No", "Customer", "No. of Bills", "Oldest (Days)", `Overdue > ${days} Days (as per report)`, "Less: Claims / Differences (subtracted)", "Net Overdue", "Received (Bill-wise)", "Received (On A/c)", "Total Received", "Balance (Overdue)", "Expected (Bill-wise)", "Expected (On A/c)", "Total Expected", "Claim / Cheque / Date Details & Remarks"];
+  const body = rows.map((r, i) => [i + 1, r.name, r.n, r.oldest || "", r.amt, r.claimLess || "", r.net, r.recvBill || "", r.recvAcct || "", r.cleared, r.balance, r.expBill || "", r.expAcct || "", r.expected, details(r)]);
   const ws = XLSX.utils.aoa_to_sheet([head, ...body]);
   const n = body.length;
   const last = n + 1;
   for (let r = 2; r <= last; r++) {
     ["E", "F", "G", "H", "I", "J", "K", "L", "M", "N"].forEach((c) => { if (ws[`${c}${r}`]?.t === "n") ws[`${c}${r}`].z = "#,##0"; });
     // totals stay live if you edit the amounts in Excel
-    ws[`G${r}`] = { t: "n", f: `SUM(E${r}:F${r})`, v: rows[r - 2].total, z: "#,##0" };
+    ws[`G${r}`] = { t: "n", f: `MAX(0,E${r}-F${r})`, v: rows[r - 2].net, z: "#,##0" };
     ws[`J${r}`] = { t: "n", f: `SUM(H${r}:I${r})`, v: rows[r - 2].cleared, z: "#,##0" };
     ws[`N${r}`] = { t: "n", f: `SUM(L${r}:M${r})`, v: rows[r - 2].expected, z: "#,##0" };
   }
@@ -172,7 +179,7 @@ export function downloadPlanExcel({ rows, days }, filename) {
   XLSX.utils.sheet_add_aoa(ws, [["", "Total"]], { origin: `A${tr}` });
   const sum = (col, v) => (n ? { t: "n", f: `SUM(${col}2:${col}${last})`, v, z: "#,##0" } : { t: "n", v: 0, z: "#,##0" });
   ws[`C${tr}`] = { t: "n", f: n ? `SUM(C2:C${last})` : undefined, v: t.bills };
-  [["E", t.amt], ["F", t.claimAmt], ["G", t.total], ["H", t.recvBill], ["I", t.recvAcct], ["J", t.cleared], ["K", t.balance], ["L", t.expBill], ["M", t.expAcct], ["N", t.expected]].forEach(([c, v]) => { ws[`${c}${tr}`] = sum(c, v); });
+  [["E", t.amt], ["F", t.claimLess], ["G", t.net], ["H", t.recvBill], ["I", t.recvAcct], ["J", t.cleared], ["K", t.balance], ["L", t.expBill], ["M", t.expAcct], ["N", t.expected]].forEach(([c, v]) => { ws[`${c}${tr}`] = sum(c, v); });
   ws["!ref"] = `A1:O${tr}`;
   if (n) ws["!autofilter"] = { ref: `A1:O${last}` };
   ws["!cols"] = [6, 34, 11, 12, 16, 16, 18, 16, 16, 14, 16, 16, 16, 14, 64].map((w) => ({ wch: w }));
@@ -206,7 +213,7 @@ export function downloadPlanExcel({ rows, days }, filename) {
   cs["!cols"] = [34, 10, 12, 18, 24, 14, 14, 14, 18].map((w) => ({ wch: w }));
 
   // every open claim / difference, one line each
-  const dhead = ["Customer", "Type", "Bill No", "Bill Date", "Bill Age (Days)", "Amount", "Ref", "Note"];
+  const dhead = ["Customer", "Type", "Bill No", "Bill Date", "Bill Age (Days)", "Amount", "Ref", "Note", "Subtracted from overdue"];
   const drows = [];
   rows.forEach((r) => r.claims.forEach((d) => drows.push([r.name, d.type, d.billNo || "-", toDate(d.billDate), d.billDays ?? "", d.amount, d.ref, d.note])));
   const ds = XLSX.utils.aoa_to_sheet([dhead, ...drows], { cellDates: true });
@@ -218,9 +225,9 @@ export function downloadPlanExcel({ rows, days }, filename) {
     const dt = drows.length + 2;
     XLSX.utils.sheet_add_aoa(ds, [["Total"]], { origin: `A${dt}` });
     ds[`F${dt}`] = { t: "n", f: `SUM(F2:F${dt - 1})`, v: drows.reduce((a, r) => a + r[5], 0), z: "#,##0" };
-    ds["!autofilter"] = { ref: `A1:H${dt - 1}` };
+    ds["!autofilter"] = { ref: `A1:I${dt - 1}` };
   }
-  ds["!cols"] = [34, 16, 14, 12, 14, 14, 16, 32].map((w) => ({ wch: w }));
+  ds["!cols"] = [34, 16, 14, 12, 14, 14, 16, 32, 22].map((w) => ({ wch: w }));
 
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, "Payment Plan");
@@ -253,12 +260,12 @@ export async function buildPlanPdf({ rows, days, asOn, company }) {
 
   const t = planTotals(rows);
   const d = (v) => (v ? rs(v) : "-");
-  const body = rows.map((r, i) => [i + 1, r.name, r.n, r.oldest || "-", rs(r.amt), r.claimAmt ? rs(r.claimAmt) : "-", rs(r.total), d(r.recvBill), d(r.recvAcct), d(r.cleared), rs(r.balance), d(r.expBill), d(r.expAcct), d(r.expected), details(r)]);
+  const body = rows.map((r, i) => [i + 1, r.name, r.n, r.oldest || "-", rs(r.amt), r.claimLess ? `- ${rs(r.claimLess)}` : "-", rs(r.net), d(r.recvBill), d(r.recvAcct), d(r.cleared), rs(r.balance), d(r.expBill), d(r.expAcct), d(r.expected), details(r)]);
   autoTable(doc, {
     startY: 88, margin: { left: M, right: M, bottom: 40 },
-    head: [["S.No", "Customer", "Bills", "Oldest (days)", `Overdue > ${days}d`, "Claims / Diff", "Total (Overdue + Claims)", "Received Bill-wise", "Received On A/c", "Total Received", "Balance", "Expected Bill-wise", "Expected On A/c", "Total Expected", "Claim / Cheque / Date Details & Remarks"]],
+    head: [["S.No", "Customer", "Bills", "Oldest (days)", `Overdue > ${days}d (report)`, "Less Claims / Diff", "Net Overdue", "Received Bill-wise", "Received On A/c", "Total Received", "Balance", "Expected Bill-wise", "Expected On A/c", "Total Expected", "Claim / Cheque / Date Details & Remarks"]],
     body: body.length ? body : [[{ content: "No customers beyond the limit.", colSpan: 15, styles: { halign: "center" } }]],
-    foot: body.length ? [[{ content: "Total", colSpan: 4, styles: { halign: "right" } }, rs(t.amt), rs(t.claimAmt), rs(t.total), rs(t.recvBill), rs(t.recvAcct), rs(t.cleared), rs(t.balance), rs(t.expBill), rs(t.expAcct), rs(t.expected), ""]] : undefined,
+    foot: body.length ? [[{ content: "Total", colSpan: 4, styles: { halign: "right" } }, rs(t.amt), t.claimLess ? `- ${rs(t.claimLess)}` : "-", rs(t.net), rs(t.recvBill), rs(t.recvAcct), rs(t.cleared), rs(t.balance), rs(t.expBill), rs(t.expAcct), rs(t.expected), ""]] : undefined,
     showFoot: "lastPage",
     theme: "grid",
     styles: { font: "helvetica", fontSize: 7, cellPadding: 3, textColor: [0, 0, 0], lineColor: [150, 150, 150], lineWidth: 0.5, valign: "middle" },
