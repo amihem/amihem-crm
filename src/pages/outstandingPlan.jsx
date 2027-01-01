@@ -126,6 +126,8 @@ function PlanRow({ r, days, asOn, onChange, onEditClaim, onAddClaim, onToggleCla
   const [remarks, setRemarks] = useState(r.remarks);
   const [modal, setModal] = useState(null); // { type: "recv"|"exp", entry? }
   const save = (patch) => onChange(r.key, r.name, patch);
+  const ded = Object.fromEntries(r.claims.filter((d) => d.ded).map((d) => [d.id, true])); // claims ticked to subtract
+  const setDed = (next) => save({ ded: next });
   // writing entries retires the older single-amount fields
   const clean = (list) => list.map(({ id, on, ref, keys, billAmt, acctAmt, base, rpt, baseAmt, adj }) => ({ id, on, ref, keys, billAmt, acctAmt, base, rpt, baseAmt, ...(adj !== undefined ? { adj } : {}) }));
   const saveLists = (recv, exp) => save({ recv: clean(recv), exp: clean(exp), marks: null, cleared: 0, expected: 0, clearedOn: "", expectedOn: "" });
@@ -144,7 +146,7 @@ function PlanRow({ r, days, asOn, onChange, onEditClaim, onAddClaim, onToggleCla
   const toggleAdj = (e) => { const adj = !e.done; saveLists(r.recv.map((x) => (x.id === e.id ? { ...x, adj } : x)), r.exp); };
   const del = (type, id) => { type === "recv" ? saveLists(r.recv.filter((x) => x.id !== id), r.exp) : saveLists(r.recv, r.exp.filter((x) => x.id !== id)); setModal(null); };
   const taken = (type) => new Set((type === "recv" ? r.recv : r.exp).flatMap((e) => e.keys || []));
-  const Fig = ({ label, v, cls }) => (<div><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">{label}</div><div className={`text-sm font-bold ${cls}`}>{inr(v)}</div></div>);
+  const Fig = ({ label, v, cls, minus }) => (<div><div className="text-[10px] font-semibold uppercase tracking-wide text-muted">{label}</div><div className={`text-sm font-bold ${cls}`}>{minus ? "− " : ""}{inr(v)}</div></div>);
   return (
     <div className={`bg-white border rounded-xl p-3 flex flex-col gap-3 ${r.claims.length ? "border-[#E3B25D] border-l-4 bg-[#FFFBF3]" : "border-line"}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -153,9 +155,9 @@ function PlanRow({ r, days, asOn, onChange, onEditClaim, onAddClaim, onToggleCla
           <div className="text-[11px] text-muted">{r.n ? `${r.n} overdue bill${r.n > 1 ? "s" : ""} · oldest ${r.oldest} days` : `no longer beyond ${days} days`}</div>
         </div>
         <div className="flex gap-4 text-right">
-          <Fig label="Overdue" v={r.amt} cls="text-rust" />
+          <Fig label="Overdue (report)" v={r.amt} cls="text-rust" />
           {r.claims.length > 0 && <Fig label="Claims / Diff" v={r.claimAmt} cls="text-[#8A5A12] bg-[#FDE6B4] rounded px-1.5" />}
-          {r.claims.length > 0 && <Fig label="Total" v={r.total} cls="" />}
+          {r.claimLess > 0 && <Fig label="Net after claims" v={r.net} cls="" />}
           <Fig label="Received (not in report yet)" v={r.cleared} cls="text-loom" />
           <Fig label="Balance" v={r.balance} cls="" />
           <Fig label="Expected" v={r.expected} cls="text-thread" />
@@ -163,10 +165,55 @@ function PlanRow({ r, days, asOn, onChange, onEditClaim, onAddClaim, onToggleCla
       </div>
       {r.claims.length > 0 ? (
         <div className="flex flex-col gap-1.5">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A5A12]">Claims / Differences — tick to subtract from overdue</span>
+            <span className="flex gap-1.5 shrink-0">
+              <button onClick={() => setDed(Object.fromEntries(r.claims.map((d) => [d.id, true])))} className="px-2 py-1 rounded-md border border-[#E3B25D] text-[11px] font-semibold text-[#6B430A] hover:bg-[#FDE6B4]">Subtract all</button>
+              {r.claimLess > 0 && <button onClick={() => setDed({})} className="px-2 py-1 rounded-md border border-line text-[11px] font-semibold hover:bg-paper">Clear</button>}
+              <button onClick={() => onAddClaim(r.name)} className="px-2.5 py-1 rounded-md border border-[#E3B25D] text-[11px] font-semibold text-[#6B430A] hover:bg-[#FDE6B4] flex items-center gap-1"><Plus size={12} /> Add</button>
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {r.claims.map((d) => (
+              <span key={d.id} className={`inline-flex items-stretch rounded-lg border text-xs font-semibold overflow-hidden ${d.ded ? "border-[#8A5A12] bg-[#F9D88F] text-[#4A2D05]" : "border-[#E3B25D] bg-[#FDE6B4] text-[#6B430A]"}`}>
+                <button onClick={() => setDed({ ...ded, [d.id]: !d.ded })} title="Subtract this claim from the overdue" className="px-2 border-r border-[#E3B25D] hover:bg-[#F9D88F] flex items-center gap-1">
+                  <span className={`w-3.5 h-3.5 rounded border flex items-center justify-center text-[10px] ${d.ded ? "bg-[#4A2D05] border-[#4A2D05] text-white" : "border-[#8A5A12] bg-white"}`}>{d.ded ? "✓" : ""}</span>
+                  <span className="text-[10px]">Subtract</span>
+                </button>
+                <button onClick={() => onEditClaim(d.id)} title="Edit this claim / difference" className="px-2.5 py-1.5 hover:bg-[#F9D88F] text-left">
+                  ⚠ {d.type}{d.billNo ? ` · ${shortInv(d.billNo)}` : ""} · {inr(d.amount)}{d.billDays != null ? ` · ${d.billDays}d` : ""}{d.ref ? ` · ${d.ref}` : ""}{d.note ? ` · ${d.note}` : ""} <span className="opacity-60">✎</span>
+                </button>
+                <button onClick={() => { if (window.confirm(`Mark this ${d.type} (${inr(d.amount)}) as settled? It will leave the plan.`)) onToggleClaim(d.id); }} title="Mark as settled" className="px-2 border-l border-[#E3B25D] hover:bg-[#F9D88F]">✓</button>
+              </span>
+            ))}
+          </div>
+          {r.claimLess > 0 && (
+            <div className="text-xs font-semibold text-[#4A2D05] bg-[#FDE6B4] rounded-lg px-2.5 py-1.5">
+              {inr(r.amt)} − {inr(r.claimLess)} = <b>{inr(r.net)}</b>
+            </div>
+          )}
+        </div>
+      ) : (
+        <button onClick={() => onAddClaim(r.name)} className="self-start text-[11px] font-semibold text-[#8A5A12] hover:underline flex items-center gap-1"><Plus size={12} /> Claim / Difference</button>
+      )}
+      {r.adjustedAmt > 0 && <div className="text-[11px] text-loom">✓ {inr(r.adjustedAmt)} of your received cheques is already adjusted in the latest report and is not deducted again.</div>}
+      {r.bills.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {r.bills.map((b) => (
+            <span key={markKey(b)} className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${CHIP[b.st]}`}>
+              {MARK[b.st]}{shortInv(b.billNo)} <span className="opacity-70 font-medium">· {inr(b.outstanding)} · {b.days}d</span>
+              {b.claimOn > 0 && <span className="ml-1 text-[#8A5A12]">· claim {inr(b.claimOn)}</span>}
+            </span>
+          ))}
+        </div>
+      )}
+      {r.claims.length > 0 ? (
+        <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A5A12]">Claims / Differences — not part of overdue, to be settled with the mill</span>
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A5A12]">Claims / Differences — deducted from overdue above, to be settled with the mill</span>
             <button onClick={() => onAddClaim(r.name)} className="px-2.5 py-1 rounded-md border border-[#E3B25D] text-[11px] font-semibold text-[#6B430A] hover:bg-[#FDE6B4] flex items-center gap-1 shrink-0"><Plus size={12} /> Add</button>
           </div>
+          {r.claimAmt - r.claimLess > 0.5 && <div className="text-[11px] text-muted">{inr(r.claimAmt - r.claimLess)} of these claims is not on an overdue bill in the report, so it is not deducted above.</div>}
           <div className="flex flex-wrap gap-1.5">
             {r.claims.map((d) => (
               <span key={d.id} className="inline-flex items-stretch rounded-lg border border-[#E3B25D] bg-[#FDE6B4] text-[#6B430A] text-xs font-semibold overflow-hidden">
@@ -182,13 +229,17 @@ function PlanRow({ r, days, asOn, onChange, onEditClaim, onAddClaim, onToggleCla
         <button onClick={() => onAddClaim(r.name)} className="self-start text-[11px] font-semibold text-[#8A5A12] hover:underline flex items-center gap-1"><Plus size={12} /> Claim / Difference</button>
       )}
       {r.adjustedAmt > 0 && <div className="text-[11px] text-loom">✓ {inr(r.adjustedAmt)} of your received cheques is already adjusted in the latest report and is not deducted again.</div>}
-      {r.bills.length > 0 && (
+      {(r.grossBills.length > 0 || r.bills.length > 0) && (
         <div className="flex flex-wrap gap-1.5">
-          {r.bills.map((b) => (
-            <span key={markKey(b)} className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${CHIP[b.st]}`}>
-              {MARK[b.st]}{shortInv(b.billNo)} <span className="opacity-70 font-medium">· {inr(b.outstanding)} · {b.days}d</span>
-            </span>
-          ))}
+          {(r.grossBills.length ? r.grossBills : r.bills).map((b) => {
+            const st = r.bills.find((x) => markKey(x) === markKey(b))?.st || "";
+            return (
+              <span key={markKey(b)} className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${CHIP[st]}`}>
+                {MARK[st]}{shortInv(b.billNo)} <span className="opacity-70 font-medium">· {inr(b.outstanding)} · {b.days}d</span>
+                {b.claimOn > 0 && <span className="ml-1 text-[#8A5A12]">· claim {inr(b.claimOn)}</span>}
+              </span>
+            );
+          })}
         </div>
       )}
       <div className="grid gap-3 md:grid-cols-2">
@@ -245,8 +296,9 @@ export default function PaymentPlanTab({ bills, rawBills = [], diffs = [], onEdi
       </div>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
         <Stat label={`Customers > ${days}d`} value={t.n} />
-        <Stat label="Overdue outstanding" value={inr(t.amt)} tone="text-rust" />
+        <Stat label="Overdue (as per report)" value={inr(t.amt)} tone="text-rust" />
         <Stat label={`Claims / Differences${t.claimN ? ` (${t.claimN})` : ""}`} value={inr(t.claimAmt)} tone="text-[#8A5A12]" highlight />
+        <Stat label="Net after subtracted claims" value={inr(t.net)} />
         <Stat label="Received, not in report yet" value={inr(t.cleared)} tone="text-loom" />
         <Stat label="Expected (bill + on a/c)" value={inr(t.expected)} tone="text-thread" />
       </div>
@@ -263,7 +315,7 @@ export default function PaymentPlanTab({ bills, rawBills = [], diffs = [], onEdi
           <button key={k} onClick={() => setSt(k)} className={`px-3 py-1.5 rounded-full text-xs font-semibold border ${st === k ? "bg-ink text-white border-ink" : "border-line hover:bg-paper"}`}>{l}</button>
         ))}
       </div>
-      <p className="text-xs text-muted">Add each cheque received (with its deposit date and cheque no.) and each expected payment — either bill-to-bill (tap the invoices) or on account (type the amount), or both in one entry. Bill-wise and on-account amounts are added together in the totals. Saved automatically. Bills under claim / difference are not included. Excel has the party-wise plan, an invoice-wise sheet and a cheque-by-cheque sheet; exports are as on {fmtDate(asOn)}.</p>
+      <p className="text-xs text-muted">Add each cheque received (with its deposit date and cheque no.) and each expected payment — either bill-to-bill (tap the invoices) or on account (type the amount), or both in one entry. Bill-wise and on-account amounts are added together in the totals. Saved automatically. Overdue is shown as per the report; tick a claim / difference on a customer to subtract it (e.g. ₹9,51,629 − ₹76,629 = ₹8,75,000). Excel has the party-wise plan, an invoice-wise sheet and a cheque-by-cheque sheet; exports are as on {fmtDate(asOn)}.</p>
       {!shown.length && <div className="bg-white border border-line rounded-xl p-8 text-center text-sm text-muted">{rows.length ? "No customer matches the search." : `No customer has outstanding beyond ${days} days.`}</div>}
       {shown.map((r) => <PlanRow key={r.key + r.updatedAt} r={r} days={days} asOn={asOn} onChange={onChange} onEditClaim={onEditClaim} onAddClaim={onAddClaim} onToggleClaim={onToggleClaim} />)}
     </div>
