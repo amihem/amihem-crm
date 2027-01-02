@@ -163,6 +163,16 @@ function PlanRow({ r, days, asOn, onChange, onEditClaim, onAddClaim, onToggleCla
           <Fig label="Expected" v={r.expected} cls="text-thread" />
         </div>
       </div>
+      {r.bills.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {r.bills.map((b) => (
+            <span key={markKey(b)} className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${CHIP[b.st]}`}>
+              {MARK[b.st]}{shortInv(b.billNo)} <span className="opacity-70 font-medium">· {inr(b.outstanding)} · {b.days}d</span>
+              {b.claimOn > 0 && <span className="ml-1 text-[#8A5A12]">· claim {inr(b.claimOn)}</span>}
+            </span>
+          ))}
+        </div>
+      )}
       {r.claims.length > 0 ? (
         <div className="flex flex-col gap-1.5">
           <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -197,51 +207,6 @@ function PlanRow({ r, days, asOn, onChange, onEditClaim, onAddClaim, onToggleCla
         <button onClick={() => onAddClaim(r.name)} className="self-start text-[11px] font-semibold text-[#8A5A12] hover:underline flex items-center gap-1"><Plus size={12} /> Claim / Difference</button>
       )}
       {r.adjustedAmt > 0 && <div className="text-[11px] text-loom">✓ {inr(r.adjustedAmt)} of your received cheques is already adjusted in the latest report and is not deducted again.</div>}
-      {r.bills.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {r.bills.map((b) => (
-            <span key={markKey(b)} className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${CHIP[b.st]}`}>
-              {MARK[b.st]}{shortInv(b.billNo)} <span className="opacity-70 font-medium">· {inr(b.outstanding)} · {b.days}d</span>
-              {b.claimOn > 0 && <span className="ml-1 text-[#8A5A12]">· claim {inr(b.claimOn)}</span>}
-            </span>
-          ))}
-        </div>
-      )}
-      {r.claims.length > 0 ? (
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-semibold uppercase tracking-wide text-[#8A5A12]">Claims / Differences — deducted from overdue above, to be settled with the mill</span>
-            <button onClick={() => onAddClaim(r.name)} className="px-2.5 py-1 rounded-md border border-[#E3B25D] text-[11px] font-semibold text-[#6B430A] hover:bg-[#FDE6B4] flex items-center gap-1 shrink-0"><Plus size={12} /> Add</button>
-          </div>
-          {r.claimAmt - r.claimLess > 0.5 && <div className="text-[11px] text-muted">{inr(r.claimAmt - r.claimLess)} of these claims is not on an overdue bill in the report, so it is not deducted above.</div>}
-          <div className="flex flex-wrap gap-1.5">
-            {r.claims.map((d) => (
-              <span key={d.id} className="inline-flex items-stretch rounded-lg border border-[#E3B25D] bg-[#FDE6B4] text-[#6B430A] text-xs font-semibold overflow-hidden">
-                <button onClick={() => onEditClaim(d.id)} title="Edit this claim / difference" className="px-2.5 py-1.5 hover:bg-[#F9D88F] text-left">
-                  ⚠ {d.type}{d.billNo ? ` · ${shortInv(d.billNo)}` : ""} · {inr(d.amount)}{d.billDays != null ? ` · ${d.billDays}d` : ""}{d.ref ? ` · ${d.ref}` : ""} <span className="opacity-60">✎</span>
-                </button>
-                <button onClick={() => { if (window.confirm(`Mark this ${d.type} (${inr(d.amount)}) as settled? It will leave the plan.`)) onToggleClaim(d.id); }} title="Mark as settled" className="px-2 border-l border-[#E3B25D] hover:bg-[#F9D88F]">✓</button>
-              </span>
-            ))}
-          </div>
-        </div>
-      ) : (
-        <button onClick={() => onAddClaim(r.name)} className="self-start text-[11px] font-semibold text-[#8A5A12] hover:underline flex items-center gap-1"><Plus size={12} /> Claim / Difference</button>
-      )}
-      {r.adjustedAmt > 0 && <div className="text-[11px] text-loom">✓ {inr(r.adjustedAmt)} of your received cheques is already adjusted in the latest report and is not deducted again.</div>}
-      {(r.grossBills.length > 0 || r.bills.length > 0) && (
-        <div className="flex flex-wrap gap-1.5">
-          {(r.grossBills.length ? r.grossBills : r.bills).map((b) => {
-            const st = r.bills.find((x) => markKey(x) === markKey(b))?.st || "";
-            return (
-              <span key={markKey(b)} className={`px-2.5 py-1 rounded-lg border text-xs font-semibold ${CHIP[st]}`}>
-                {MARK[st]}{shortInv(b.billNo)} <span className="opacity-70 font-medium">· {inr(b.outstanding)} · {b.days}d</span>
-                {b.claimOn > 0 && <span className="ml-1 text-[#8A5A12]">· claim {inr(b.claimOn)}</span>}
-              </span>
-            );
-          })}
-        </div>
-      )}
       <div className="grid gap-3 md:grid-cols-2">
         <EntryList title="Cheques received" tone="text-loom" list={r.recv} bills={r.bills} onToggle={toggleAdj} onAdd={() => setModal({ type: "recv" })} onEdit={(entry) => setModal({ type: "recv", entry })} />
         <EntryList title="Payment expected" tone="text-thread" list={r.exp} bills={r.bills} onAdd={() => setModal({ type: "exp" })} onEdit={(entry) => setModal({ type: "exp", entry })} />
